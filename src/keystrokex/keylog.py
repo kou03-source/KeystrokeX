@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 
-TARGET_KEYS = [chr(c) for c in range(ord("a"), ord("z") + 1)] + ["space", "enter"]
+TARGET_KEYS = [chr(c) for c in range(ord("a"), ord("z") + 1)] + ["space", "enter", "backspace"]
 OTHER = "other"
 CLASSES = TARGET_KEYS + [OTHER]
 
@@ -21,6 +21,8 @@ def normalize_key(key) -> tuple[str, str]:
             return "space", "space"
         if ch in ("\r", "\n"):
             return "enter", "enter"
+        if ch == "\x08":
+            return "backspace", "backspace"
         low = ch.lower()
         if len(low) == 1 and "a" <= low <= "z":
             return low, ch
@@ -30,6 +32,8 @@ def normalize_key(key) -> tuple[str, str]:
         return "space", "space"
     if name in ("enter", "return"):
         return "enter", "enter"
+    if name == "backspace":
+        return "backspace", "backspace"
     return OTHER, name
 
 

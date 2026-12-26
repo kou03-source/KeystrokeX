@@ -14,7 +14,7 @@ from .model import load_model
 
 
 def display_char(c: str) -> str:
-    return {"space": " ", "enter": "\n", "other": "·"}.get(c, c)
+    return {"space": " ", "enter": "\n", "other": "·", "backspace": "⌫"}.get(c, c)
 
 
 class Predictor:

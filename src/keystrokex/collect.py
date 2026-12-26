@@ -149,6 +149,20 @@ def generate_key_lines(n_lines: int = 8, key: str = "a", seed: int | None = None
     if key == "enter":
         # 短い行を多く（行ごとに Enter）
         return [" ".join(rng.choice(WORDS) for _ in range(3)) for _ in range(max(n_lines, 20))]
+    if key == "backspace":
+        # 短い行を打ってから Backspace で消す（1行 = 10〜18文字）
+        lines = []
+        for _ in range(n_lines):
+            ws: list[str] = []
+            length = 0
+            while length < rng.randint(10, 18):
+                w = rng.choice(WORDS)
+                if len(w) > 7:
+                    continue
+                ws.append(w)
+                length += len(w) + 1
+            lines.append(" ".join(ws))
+        return lines
     if key not in letters:
         key = "a"
     others_all = [c for c in letters if c != key]

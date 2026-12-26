@@ -166,7 +166,7 @@ class App:
         self.col_mode.bind("<<ComboboxSelected>>", lambda _e: self._update_mode_widgets())
         self.col_key_lbl = ttk.Label(row_mode, text="対象キー:", font=_font(10))
         self.col_key_lbl.pack(side="left", padx=(14, 2))
-        self.col_key = ttk.Combobox(row_mode, width=8, state="readonly", values=[chr(c) for c in range(ord("a"), ord("z") + 1)] + ["space", "enter"])
+        self.col_key = ttk.Combobox(row_mode, width=10, state="readonly", values=[chr(c) for c in range(ord("a"), ord("z") + 1)] + ["space", "enter", "backspace"])
         self.col_key.current(0)
         self.col_key.pack(side="left", padx=4)
         self.col_mode_hint = tk.StringVar(value="")
@@ -206,7 +206,7 @@ class App:
         hints = {
             "words": "打ちやすい英単語を並べた行（普段の文章に近いデータ）",
             "sentences": "短い英文（文章）",
-            "key": "選んだキーを繰り返し押す行（特定キーのデータを重点的に集める）",
+            "key": "選んだキーを繰り返し押す行（backspace は打った後に Backspace で消す）",
             "random": "a-z をランダムに並べた行（キーごとの件数を均等に集める）",
         }
         self.col_mode_hint.set(hints.get(mode, ""))
@@ -269,6 +269,8 @@ class App:
         if c["idx"] < len(c["lines"]):
             self.col_target.set(c["lines"][c["idx"]])
             self.col_progress.set(f"行 {c['idx'] + 1} / {len(c['lines'])}")
+            if c.get("mode") == "key" and c.get("target_key") == "backspace":
+                self.col_feedback.set("この行を打ったら、Backspace で全部消してから Enter")
             self.col_entry.delete(0, "end")
             self.col_entry.focus_set()
         else:
@@ -281,10 +283,17 @@ class App:
         typed = self.col_entry.get()
         if c["idx"] < len(c["lines"]):
             target = c["lines"][c["idx"]]
-            ok = typed == target
+            if c.get("mode") == "key" and c.get("target_key") == "backspace":
+                # Backspace の練習：打ってから全部消すので、空か目標と一致なら OK
+                ok = typed == "" or typed == target
+            else:
+                ok = typed == target
             c["typed"].append(typed)
             c["ok"].append(ok)
-            self.col_feedback.set("OK" if ok else f"不一致（記録は継続）: 期待={target!r} 入力={typed!r}")
+            if c.get("mode") == "key" and c.get("target_key") == "backspace":
+                self.col_feedback.set("OK" if ok else "Backspace で消してから Enter してください")
+            else:
+                self.col_feedback.set("OK" if ok else f"不一致（記録は継続）: 期待={target!r} 入力={typed!r}")
             c["idx"] += 1
         self._show_collect_line()
         if c["idx"] >= len(c["lines"]):
@@ -309,7 +318,7 @@ class App:
         self.col_state.set(f"録音中 {elapsed:5.1f}s  打鍵 {len(events)}")
         self.col_level.configure(value=min(1.0, rec.level * 8.0))
         rows = [f"{k}:{counts[k]:3d}" for k in TARGET_KEYS]
-        txt = "  ".join(rows[:14]) + "\n" + "  ".join(rows[14:]) + f"\nother:{other}"
+        txt = "  ".join(rows[:15]) + "\n" + "  ".join(rows[15:]) + f"\nother:{other}"
         self.col_counts.set(txt)
         self.root.after(100, self._collect_tick)
 
@@ -572,7 +581,12 @@ class App:
 
     def _predict_event_ui(self, ev: dict) -> None:
         ch = display_char(ev["char"])
-        if ch not in ("·",):
+        if ev["char"] == "backspace":
+            # 推測されたテキストでも直前の1文字を消す
+            content = self.pre_text.get("1.0", "end-1c")
+            if content:
+                self.pre_text.delete("end-2c", "end-1c")
+        elif ch not in ("·",):
             self.pre_text.insert("end", ch)
             self.pre_text.see("end")
         top = ev.get("top") or []
@@ -677,7 +691,7 @@ class App:
         tool_lines = "\n".join(f"  - {k}: {v}" for k, v in tools.items()) or "  （未ビルド: scripts/build_kbd_audio.sh を実行）"
         body = f"""{APP_NAME} {__version__}
 
-目的: マイクで拾った打鍵音から、押されたキー（a-z, スペース, Enter）を学習して推測します。
+目的: マイクで拾った打鍵音から、押されたキー（a-z, スペース, Enter, Backspace）を学習して推測します。
       kbd-audio (https://github.com/ggerganov/kbd-audio) の録音形式 (.kbd) とツールを利用しています。
 
 操作手順:
