@@ -188,9 +188,42 @@ def load_wav(path: str | Path) -> tuple[np.ndarray, int]:
     return data.astype(np.float32), int(sr)
 
 
+AUDIO_EXTS = [".wav", ".kbd", ".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".aiff", ".aif", ".wma"]
+
+
 def load_audio(path: str | Path) -> tuple[np.ndarray, int]:
-    """拡張子に応じて .wav / .kbd を読み込む。"""
+    """任意の音声ファイル（.wav / .kbd / .mp3 / .flac / .ogg / .m4a など）を読み込み、(モノラル float32, sr) を返す。
+
+    - .kbd は kbd-audio の raw float32 (16kHz mono)
+    - その他は soundfile (libsndfile) で読み込む。読めない形式は ffmpeg があれば使う。
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
     p = Path(path)
-    if p.suffix.lower() == ".kbd":
+    ext = p.suffix.lower()
+    if ext == ".kbd":
         return load_kbd(p)
-    return load_wav(p)
+    if ext == ".wav":
+        try:
+            return load_wav(p)
+        except Exception:
+            pass  # float 以外の特殊な WAV は soundfile に任せる
+    err: Exception | None = None
+    try:
+        import soundfile as sf
+
+        data, sr = sf.read(str(p), dtype="float32", always_2d=True)
+        mono = data.mean(axis=1).astype(np.float32) if data.shape[1] > 1 else data[:, 0].astype(np.float32)
+        return mono, int(sr)
+    except Exception as exc:
+        err = exc
+    ff = shutil.which("ffmpeg")
+    if ff:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out.wav"
+            r = subprocess.run([ff, "-y", "-i", str(p), "-ac", "1", "-f", "wav", str(out)], capture_output=True)
+            if r.returncode == 0 and out.exists():
+                return load_wav(out)
+    raise RuntimeError(f"音声を読み込めません（{ext or '拡張子なし'}）: {err}")

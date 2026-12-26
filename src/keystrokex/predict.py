@@ -55,17 +55,41 @@ class Predictor:
             "strength": float(strength),
         }
 
-    def predict_audio(self, audio: np.ndarray, sr: int = SAMPLE_RATE, k_mad: float = 4.0, min_dist_ms: float = 40.0, floor_ratio: float = 0.08) -> list[dict]:
-        """録音全体からオンセットを検出し、各打鍵を分類してイベント列を返す。"""
+    def predict_audio(self, audio: np.ndarray, sr: int = SAMPLE_RATE, k_mad: float = 4.0, min_dist_ms: float = 40.0, floor_ratio: float = 0.08, chunk_s: float = 30.0) -> list[dict]:
+        """録音全体からオンセットを検出し、各打鍵を分類してイベント列を返す。
+
+        長いファイルでもメモリを沢山使わないよう、chunk_s 秒ごとに分割して処理する。
+        """
         if sr != self.sr:
             audio = resample(audio, sr, self.sr)
-        novelty, hop = onset_strength(audio, self.sr)
-        peaks = pick_onsets(novelty, hop, self.sr, min_dist_ms=min_dist_ms, k_mad=k_mad, abs_floor_ratio=floor_ratio)
-        if len(peaks) == 0:
+        audio = np.asarray(audio, dtype=np.float32)
+        total = len(audio)
+        onsets: list[tuple[int, float]] = []
+        chunk = int(chunk_s * self.sr)
+        if total <= chunk + self.sr:
+            novelty, hop = onset_strength(audio, self.sr)
+            peaks = pick_onsets(novelty, hop, self.sr, min_dist_ms=min_dist_ms, k_mad=k_mad, abs_floor_ratio=floor_ratio)
+            onsets = [(int(p * hop), float(novelty[p])) for p in peaks]
+        else:
+            margin = self.sr  # 境界の影響を避けるため前後に1秒の余白
+            pos = 0
+            while pos < total:
+                end = min(total, pos + chunk)
+                seg_start = max(0, pos - margin)
+                seg_end = min(total, end + margin)
+                seg = audio[seg_start:seg_end]
+                novelty, hop = onset_strength(seg, self.sr)
+                peaks = pick_onsets(novelty, hop, self.sr, min_dist_ms=min_dist_ms, k_mad=k_mad, abs_floor_ratio=floor_ratio)
+                for p in peaks:
+                    s_abs = seg_start + int(p * hop)
+                    if pos <= s_abs < end:
+                        onsets.append((s_abs, float(novelty[p])))
+                pos = end
+        if not onsets:
             return []
-        wins = np.stack([log_mel(extract_window(audio, int(p * hop), self.pre_samples, self.win_samples), self.sr) for p in peaks])
+        wins = np.stack([log_mel(extract_window(audio, s, self.pre_samples, self.win_samples), self.sr) for s, _ in onsets])
         probs = self.classify_windows(wins)
-        return [self._event_from_probs(pr, int(p * hop), float(novelty[p])) for p, pr in zip(peaks, probs)]
+        return [self._event_from_probs(pr, s, st) for (s, st), pr in zip(onsets, probs)]
 
     def predict_file(self, path: str | Path, **kwargs) -> tuple[str, list[dict]]:
         audio, sr = load_audio(path)

@@ -662,7 +662,14 @@ class App:
         self.pre_state.set("停止中")
 
     def predict_from_file(self) -> None:
-        path = filedialog.askopenfilename(title="録音ファイルを選択", initialdir=str(SESSIONS_DIR), filetypes=[("音声", "*.wav *.kbd"), ("すべて", "*.*")])
+        from .audio import AUDIO_EXTS
+
+        patterns = " ".join(f"*{e}" for e in AUDIO_EXTS)
+        path = filedialog.askopenfilename(
+            title="音声ファイルを選択（wav / mp3 / flac / ogg / m4a / kbd など）",
+            initialdir=str(SESSIONS_DIR),
+            filetypes=[("音声ファイル", patterns), ("すべて", "*.*")],
+        )
         if not path:
             return
         name = self.pre_model.get()
@@ -670,16 +677,20 @@ class App:
             messagebox.showwarning(APP_NAME, "モデルがありません。「学習」タブで学習してください。")
             return
         try:
+            self.pre_state.set(f"ファイルを推測中... {Path(path).name}")
+            self.root.update_idletasks()
             pred = Predictor(MODELS_DIR / name, threshold=float(self.pre_thresh.get()))
             text, events = pred.predict_file(path)
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"推測に失敗: {exc}")
+            self.pre_state.set("停止中")
             return
         self.clear_predict()
         self.pre_text.insert("end", text)
         for ev in events:
             self._predict_event_ui(ev)
         self.pre_state.set(f"ファイル推測完了: {Path(path).name}（{len(events)}打鍵）")
+        self.status.set(f"ファイル推測完了: {Path(path).name}（{len(events)}打鍵）")
 
     # ---------- 情報タブ ----------
     def _build_info_tab(self) -> None:

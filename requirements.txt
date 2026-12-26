@@ -1,6 +1,7 @@
 numpy
 scipy
 sounddevice
+soundfile
 pynput
 matplotlib
 scikit-learn
