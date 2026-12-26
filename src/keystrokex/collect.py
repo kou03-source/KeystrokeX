@@ -18,7 +18,79 @@ SESSIONS_DIR = DATA_DIR / "sessions"
 MODELS_DIR = PROJECT_ROOT / "models"
 
 
-def generate_lines(n_lines: int = 8, seed: int | None = None) -> list[str]:
+MODES = [("words", "単語"), ("sentences", "文章"), ("key", "特定キー"), ("random", "ランダム文字")]
+MODE_LABELS = dict(MODES)
+
+# 打ちやすい短い英単語（小文字のみ）
+WORDS = (
+    "the and for are but not you all any can had her was one our out day get has him his how man new now old see two way who boy did its let put say she too use "
+    "dad mom cat dog sun run big red box top cup pen map hat bed bag bus car fly ice job key leg mud net oak pie rat sit toy van wax zip "
+    "ask act add age air arm art bad bar bat bay bee bit bow bug buy cap cow cry cut dry ear eat egg end eye fan far fat few fix fog fun gas "
+    "gap gem got gum guy gym ham hen hit hop hot hut jam jar jet joy kid kit lap law lay lid lip log low mad may men mix mop nap nod nut off oil "
+    "own pad pan paw pay pet pig pin pop pot rag ram raw rid rob rod row rub rug sad saw sea set sew shy sip sir six sky sob son sum tab tag tan tap "
+    "tar tax tea ten tie tin tip toe ton try tub tug van vet vow wag war wet win wig win yet zoo "
+    "about above after again alone along also always among apple around away baby back bake ball band bank base bath bean bear beat bell belt best bike "
+    "bird blue boat body book boot born both bowl cake call came camp card care cart case cash cast cent city clay clip club coat code cold come cook cool "
+    "corn cost cozy cube cute dark date dawn deal dear deep desk dish door down draw drop drum dust each east easy edge else even ever face fact fair fall "
+    "farm fast feel feet fill film find fine fire fish five flag flat flow food foot fork form four free from full game gate gift girl give glad glow "
+    "gold good gray grow hand hang hard have head hear heat help here hero hide high hill hold hole home hope horn hour huge hunt hurt idea inch into iron "
+    "item join jump just keep kind king kite knee know lace lake lamp land last late leaf lean left life lift like line link lion list live load lock long "
+    "look loop lose loud love luck made mail main make many mark mask mass math meal mean meat meet melt menu mile milk mind mine mint miss mode moon more "
+    "most move much music must name near neck need nest next nice nine node none noon note nose open oven over pack page pain pair palm park part pass past "
+    "path peak pear pick pile pine pink pipe plan play plot poem pond pool port post pull pure push race rain read real rest rice rich ride ring rise road "
+    "rock role roll roof room root rope rose rule rush safe sail salt same sand save seat seed seem self send ship shoe shop shot show side sign silk sing "
+    "sink size skin slip slow snap snow soap soft soil some song soon sort soup spin spot star stay step stop such suit sure swim tail take talk tall "
+    "tank tape task team tell tent term test text than that them then they thin this time tiny told tone took tool tour town tree trim trip true turn "
+    "type unit upon used user very view vote wait wake walk wall want warm wash wave weak wear week well went were west what when wide wife wild will wind "
+    "wine wing wire wish with wood wool word work worm wrap yard yarn year your zero zone"
+).split()
+
+# 打ちやすい短い英文（小文字・記号なし）
+SENTENCES = [
+    "the sun is up and the sky is blue",
+    "we can walk to the park and play",
+    "my cat likes to sit on the warm mat",
+    "she has a red bag and a blue hat",
+    "lets go home and eat some hot soup",
+    "the old man can fix any kind of car",
+    "i will read one book and then go to bed",
+    "he put the key on the top of the box",
+    "we saw a big bird fly over the lake",
+    "can you pass me the pen and the pad",
+    "the dog ran to the door and sat down",
+    "it was a cold day so we kept the fire on",
+    "they went to the new shop to buy a toy",
+    "she cut the cake and gave us each a piece",
+    "look at the map and tell me the way",
+    "the boy got a kite and flew it all day",
+    "we like to swim in the cool blue sea",
+    "he has a job at the farm near the hill",
+    "the fish swam by the rock and the reed",
+    "mom gave me a cup of tea and a bun",
+    "the rain did stop and the sun came out",
+    "i can see the moon and a few stars",
+    "the kids ran up the hill to the big oak",
+    "my dad will take us to the zoo on sunday",
+    "she sat by the fire and read a good book",
+    "the box was full of old toys and games",
+    "we got on the bus and went to town",
+    "the pig ate the corn and lay in the mud",
+    "he can play the drum and the old horn",
+    "i want to see the new film at the show",
+    "the van was in the mud at the end of the lane",
+    "a fox ran out of the fog and into the wood",
+    "she has a kind heart and a warm smile",
+    "we need to get a new lamp for the desk",
+    "the tea is hot so let it cool for a bit",
+    "he took the last seat on the bus to town",
+    "the cat slept on the soft rug by the fire",
+    "i like to read and write in my own way",
+    "the sun set and the sky went pink and gold",
+    "we sang a song and danced in the rain",
+]
+
+
+def generate_random_lines(n_lines: int = 8, seed: int | None = None) -> list[str]:
     """キーごとのデータを均等に集めるため、a-z とスペースだけのランダムな行を生成する。"""
     rng = random.Random(seed)
     letters = list("abcdefghijklmnopqrstuvwxyz")
@@ -33,6 +105,73 @@ def generate_lines(n_lines: int = 8, seed: int | None = None) -> list[str]:
             length += wl + 1
         lines.append(" ".join(words))
     return lines
+
+
+def generate_words_lines(n_lines: int = 8, seed: int | None = None) -> list[str]:
+    """英単語を並べた行。"""
+    rng = random.Random(seed)
+    lines = []
+    for _ in range(n_lines):
+        target_len = rng.randint(28, 40)
+        ws: list[str] = []
+        length = 0
+        while length < target_len:
+            w = rng.choice(WORDS)
+            ws.append(w)
+            length += len(w) + 1
+        lines.append(" ".join(ws))
+    return lines
+
+
+def generate_sentence_lines(n_lines: int = 8, seed: int | None = None) -> list[str]:
+    """短い英文を並べた行。"""
+    rng = random.Random(seed)
+    lines = []
+    for _ in range(n_lines):
+        s = rng.choice(SENTENCES)
+        while len(s) < 24:
+            s += " " + rng.choice(SENTENCES)
+        lines.append(s)
+    return lines
+
+
+def generate_key_lines(n_lines: int = 8, key: str = "a", seed: int | None = None) -> list[str]:
+    """特定のキーを繰り返し押す行（繰り返し + 前後との組み合わせ）。"""
+    rng = random.Random(seed)
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    if key == "space":
+        # 1文字ずつスペースで区切って打つ行
+        lines = []
+        for _ in range(n_lines):
+            chars = [rng.choice(letters) for _ in range(14)]
+            lines.append(" ".join(chars))
+        return lines
+    if key == "enter":
+        # 短い行を多く（行ごとに Enter）
+        return [" ".join(rng.choice(WORDS) for _ in range(3)) for _ in range(max(n_lines, 20))]
+    if key not in letters:
+        key = "a"
+    others_all = [c for c in letters if c != key]
+    lines = []
+    for _ in range(n_lines):
+        parts = [key * 4, key * 4]
+        others = rng.sample(others_all, 10)
+        parts += [c + key for c in others[:5]]
+        parts += [key + c for c in others[5:]]
+        parts += [key * 6]
+        lines.append(" ".join(parts))
+    return lines
+
+
+def generate_lines(n_lines: int = 8, seed: int | None = None, mode: str = "random", key: str | None = None) -> list[str]:
+    """モードに応じて入力対象の行を生成する。"""
+    if mode == "words":
+        return generate_words_lines(n_lines, seed)
+    if mode == "sentences":
+        return generate_sentence_lines(n_lines, seed)
+    if mode == "key":
+        return generate_key_lines(n_lines, key or "a", seed)
+    return generate_random_lines(n_lines, seed)
 
 
 def new_session_dir(base: Path | None = None) -> Path:

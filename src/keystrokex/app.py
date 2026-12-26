@@ -14,7 +14,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import APP_NAME, __version__
 from .audio import SAMPLE_RATE, Recorder, device_label, list_input_devices
-from .collect import MODELS_DIR, SESSIONS_DIR, generate_lines, list_sessions, new_session_dir, save_session
+from .collect import MODES, MODE_LABELS, MODELS_DIR, SESSIONS_DIR, generate_lines, list_sessions, new_session_dir, save_session
 from .keylog import TARGET_KEYS, KeyLogger
 from .predict import LivePredictor, Predictor, display_char
 
@@ -157,6 +157,22 @@ class App:
         self.col_level.pack(side="right")
         ttk.Label(row2, text="音量", font=_font(9)).pack(side="right", padx=4)
 
+        row_mode = ttk.Frame(f, padding=(8, 0, 8, 2))
+        row_mode.pack(fill="x")
+        ttk.Label(row_mode, text="収集モード:", font=_font(10)).pack(side="left")
+        self.col_mode = ttk.Combobox(row_mode, width=14, state="readonly", values=[label for _, label in MODES])
+        self.col_mode.current(0)
+        self.col_mode.pack(side="left", padx=4)
+        self.col_mode.bind("<<ComboboxSelected>>", lambda _e: self._update_mode_widgets())
+        self.col_key_lbl = ttk.Label(row_mode, text="対象キー:", font=_font(10))
+        self.col_key_lbl.pack(side="left", padx=(14, 2))
+        self.col_key = ttk.Combobox(row_mode, width=8, state="readonly", values=[chr(c) for c in range(ord("a"), ord("z") + 1)] + ["space", "enter"])
+        self.col_key.current(0)
+        self.col_key.pack(side="left", padx=4)
+        self.col_mode_hint = tk.StringVar(value="")
+        ttk.Label(row_mode, textvariable=self.col_mode_hint, font=_font(9), foreground="#555").pack(side="left", padx=10)
+        self._update_mode_widgets()
+
         box = ttk.LabelFrame(f, text=" 表示された文字列をそのまま入力してください（Enter で次の行へ） ", padding=10)
         box.pack(fill="x", padx=8, pady=6)
         self.col_progress = tk.StringVar(value="行 0 / 0")
@@ -183,12 +199,32 @@ class App:
         self.col_log.see("end")
         self.col_log.configure(state="disabled")
 
+    def _update_mode_widgets(self) -> None:
+        mode = self._collect_mode()
+        state = "readonly" if mode == "key" else "disabled"
+        self.col_key.configure(state=state)
+        hints = {
+            "words": "打ちやすい英単語を並べた行（普段の文章に近いデータ）",
+            "sentences": "短い英文（文章）",
+            "key": "選んだキーを繰り返し押す行（特定キーのデータを重点的に集める）",
+            "random": "a-z をランダムに並べた行（キーごとの件数を均等に集める）",
+        }
+        self.col_mode_hint.set(hints.get(mode, ""))
+
+    def _collect_mode(self) -> str:
+        i = self.col_mode.current()
+        return MODES[i][0] if 0 <= i < len(MODES) else "random"
+
     def start_collect(self) -> None:
         if self.collector is not None:
             return
         dev = self._selected_device(self.col_mic)
         n_lines = int(self.col_lines_var.get() or 10)
-        lines = generate_lines(n_lines)
+        mode = self._collect_mode()
+        key = self.col_key.get() if mode == "key" else None
+        lines = generate_lines(n_lines, mode=mode, key=key)
+        if mode == "enter" or (mode == "key" and key == "enter"):
+            n_lines = len(lines)
         recorder = Recorder(device=dev)
         keylog = KeyLogger()
         try:
@@ -212,6 +248,8 @@ class App:
             "t_start": time.perf_counter(),
             "session_dir": new_session_dir(),
             "mic": mic_label,
+            "mode": mode,
+            "target_key": key,
             "last_snapshot": 0,
         }
         self.col_start_btn.configure(state="disabled")
@@ -220,7 +258,7 @@ class App:
         self.col_entry.focus_set()
         self.col_state.set("録音中")
         self.col_feedback.set("")
-        self._col_log(f"収集開始: マイク={mic_label}, {n_lines}行, 保存先={self.collector['session_dir'].name}")
+        self._col_log(f"収集開始: マイク={mic_label}, モード={MODE_LABELS.get(c['mode'], c['mode'])}" + (f"({c['target_key']})" if c.get("target_key") else "") + f", {len(c['lines'])}行, 保存先={c['session_dir'].name}")
         self._show_collect_line()
         self.root.after(100, self._collect_tick)
 
@@ -293,6 +331,8 @@ class App:
         meta = {
             "keyboard": self.kb_name.get().strip(),
             "mic": c["mic"],
+            "mode": c.get("mode", "random"),
+            "target_key": c.get("target_key"),
             "hostname": socket.gethostname(),
             "app_version": __version__,
             "lines": c["lines"],
@@ -332,6 +372,15 @@ class App:
         self.train_btn.pack(side="left", padx=14)
         ttk.Button(row, text="kbd-audio ベースラインと比較", command=self.run_baseline).pack(side="left")
 
+        mrow = ttk.Frame(f, padding=(8, 0))
+        mrow.pack(fill="x")
+        ttk.Label(mrow, text="学習に使うモード:", font=_font(10)).pack(side="left")
+        self.mode_vars: dict[str, tk.BooleanVar] = {}
+        for m, label in MODES:
+            v = tk.BooleanVar(value=True)
+            self.mode_vars[m] = v
+            ttk.Checkbutton(mrow, text=label, variable=v).pack(side="left", padx=4)
+
         self.train_result = tk.StringVar(value="")
         tk.Label(f, textvariable=self.train_result, font=_font(11, True), padx=8, pady=2, fg="#1b5e20").pack(anchor="w")
 
@@ -349,32 +398,64 @@ class App:
         self.train_log.see("end")
         self.train_log.configure(state="disabled")
 
+    def _selected_session_dirs(self) -> list[Path]:
+        """学習に使うモードのチェックが入ったセッションだけを返す。"""
+        import json
+
+        allowed = {m for m, v in self.mode_vars.items() if v.get()}
+        out = []
+        for d in list_sessions():
+            try:
+                with open(d / "events.json", encoding="utf-8") as fh:
+                    meta = json.load(fh).get("meta", {})
+            except Exception:
+                continue
+            mode = meta.get("mode", "random")
+            if mode in allowed:
+                out.append(d)
+        return out
+
     def refresh_sessions(self) -> None:
         dirs = list_sessions()
         if not dirs:
             self.train_info.set(f"セッションがまだありません（{SESSIONS_DIR}）。「収集」タブで録音してください。")
             return
+        import json
+
         total_dur = 0.0
         n_events = 0
+        per_mode: dict[str, list[int]] = {}
         for d in dirs:
             try:
-                import json
-
                 with open(d / "events.json", encoding="utf-8") as fh:
                     p = json.load(fh)
+                meta = p.get("meta", {})
                 total_dur += float(p.get("duration_s", 0))
-                n_events += sum(1 for e in p.get("events", []) if e.get("key") in TARGET_KEYS)
+                n = sum(1 for e in p.get("events", []) if e.get("key") in TARGET_KEYS)
+                n_events += n
+                mode = meta.get("mode", "random")
+                label = MODE_LABELS.get(mode, mode)
+                if mode == "key" and meta.get("target_key"):
+                    label = f"特定キー({meta['target_key']})"
+                slot = per_mode.setdefault(label, [0, 0])
+                slot[0] += 1
+                slot[1] += n
             except Exception:
                 pass
-        names = ", ".join(d.name for d in dirs[-4:])
-        more = " ..." if len(dirs) > 4 else ""
-        self.train_info.set(f"セッション数: {len(dirs)}（合計 {total_dur / 60:.1f}分, 対象キーイベント {n_events}件）\n最近: {names}{more}")
+        breakdown = "  ".join(f"{k}: {v[0]}本/{v[1]}打鍵" for k, v in sorted(per_mode.items()))
+        names = ", ".join(d.name for d in dirs[-3:])
+        more = " ..." if len(dirs) > 3 else ""
+        self.train_info.set(
+            f"セッション数: {len(dirs)}（合計 {total_dur / 60:.1f}分, 対象キーイベント {n_events}件）\n"
+            f"モード別: {breakdown}\n最近: {names}{more}"
+        )
 
     def start_train(self) -> None:
         if self.training:
             return
-        if not list_sessions():
-            messagebox.showwarning(APP_NAME, "学習データがありません。先に「収集」タブで録音してください。")
+        dirs = self._selected_session_dirs()
+        if not dirs:
+            messagebox.showwarning(APP_NAME, "学習対象のセッションがありません。先に「収集」タブで録音するか、モードのチェックを確認してください。")
             return
         self.training = True
         self.train_btn.configure(state="disabled")
@@ -390,7 +471,7 @@ class App:
             try:
                 from .train import train_model
 
-                res = train_model(epochs=epochs, val_fraction=val_frac, keyboard=kb, progress=progress)
+                res = train_model(session_dirs=dirs, epochs=epochs, val_fraction=val_frac, keyboard=kb, progress=progress)
                 self.q.put(("train_done", res))
             except Exception as exc:
                 import traceback
@@ -421,7 +502,8 @@ class App:
             try:
                 from .baseline import evaluate_template_baseline
 
-                res = evaluate_template_baseline(progress=lambda m: self.q.put(("train_log", m)))
+                dirs = self._selected_session_dirs()
+                res = evaluate_template_baseline(session_dirs=dirs, progress=lambda m: self.q.put(("train_log", m)))
                 self.q.put(("train_log", f"[baseline] kbd-audio keytap 方式（平均波形テンプレートの相関）: val_acc={res['acc'] * 100:.1f}%  (n_val={res['n_val']})"))
             except Exception as exc:
                 self.q.put(("train_log", f"[baseline] 失敗: {exc}"))
