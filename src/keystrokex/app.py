@@ -258,6 +258,7 @@ class App:
         self.col_entry.focus_set()
         self.col_state.set("録音中")
         self.col_feedback.set("")
+        c = self.collector
         self._col_log(f"収集開始: マイク={mic_label}, モード={MODE_LABELS.get(c['mode'], c['mode'])}" + (f"({c['target_key']})" if c.get("target_key") else "") + f", {len(c['lines'])}行, 保存先={c['session_dir'].name}")
         self._show_collect_line()
         self.root.after(100, self._collect_tick)
