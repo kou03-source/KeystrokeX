@@ -188,6 +188,42 @@ def load_wav(path: str | Path) -> tuple[np.ndarray, int]:
     return data.astype(np.float32), int(sr)
 
 
+def denoise(audio: np.ndarray, sr: int = SAMPLE_RATE, highpass_hz: float = 100.0, noise_percentile: float = 20.0, oversubtract: float = 1.5, floor: float = 0.12) -> np.ndarray:
+    """簡易ノイズ除去：100Hz ハイパス＋スペクトルゲート。
+
+    1. 低周波のハム音・風切り音をハイパスフィルタで除去（kbd-audio の cutoff 100Hz に合わせる）
+    2. STFT の振幅に対して、エネルギーの低いフレーム（下位 noise_percentile%）から
+       周波数ごとの雑音レベルを推定し、ソフトに差し引く（スペクトルサブトラクション）。
+    長さは入力と同じになる。
+    """
+    from scipy.ndimage import uniform_filter1d
+    from scipy.signal import butter, istft, sosfiltfilt, stft
+
+    x = np.asarray(audio, dtype=np.float32)
+    if len(x) < 2048:
+        return x
+    try:
+        sos = butter(2, highpass_hz, btype="highpass", fs=sr, output="sos")
+        x = sosfiltfilt(sos, x).astype(np.float32)
+    except Exception:
+        pass
+    nper = 1024
+    nover = nper - 256
+    _f, _t, Z = stft(x, fs=sr, nperseg=nper, noverlap=nover, boundary="zeros", padded=True)
+    mag = np.abs(Z)
+    energy = mag.sum(axis=0)
+    k = max(1, int(len(energy) * noise_percentile / 100.0))
+    idx = np.argsort(energy)[:k]
+    noise = mag[:, idx].mean(axis=1, keepdims=True) + 1e-9
+    gain = np.maximum(0.0, 1.0 - oversubtract * noise / (mag + 1e-9))
+    gain = np.maximum(gain, floor)
+    gain = uniform_filter1d(gain, size=3, axis=1, mode="nearest")
+    _t2, y = istft(Z * gain, fs=sr, nperseg=nper, noverlap=nover, boundary="zeros")
+    n = len(x)
+    y = y[:n] if len(y) >= n else np.pad(y, (0, n - len(y)))
+    return y.astype(np.float32)
+
+
 AUDIO_EXTS = [".wav", ".kbd", ".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".aiff", ".aif", ".wma"]
 
 

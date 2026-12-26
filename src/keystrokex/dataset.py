@@ -6,17 +6,19 @@ from pathlib import Path
 
 import numpy as np
 
-from .audio import resample
+from .audio import denoise, resample
 from .collect import list_sessions, load_session
 from .features import SR, align_events, extract_window, log_mel, onset_strength
 from .keylog import CLASSES
 
 
-def extract_session_samples(sess: dict, sr: int = SR) -> dict | None:
+def extract_session_samples(sess: dict, sr: int = SR, use_denoise: bool = True) -> dict | None:
     """1セッション分のサンプルを抽出する。"""
     audio = sess["audio"]
     if sess["sr"] != sr:
         audio = resample(audio, sess["sr"], sr)
+    if use_denoise:
+        audio = denoise(audio, sr)
     events = [e for e in sess["events"] if e.get("press") is not None and e.get("key") in CLASSES]
     if not events:
         return None
@@ -40,7 +42,7 @@ def extract_session_samples(sess: dict, sr: int = SR) -> dict | None:
     }
 
 
-def build_dataset(session_dirs: list[Path] | None = None, sr: int = SR, progress=None) -> dict:
+def build_dataset(session_dirs: list[Path] | None = None, sr: int = SR, progress=None, use_denoise: bool = True) -> dict:
     """全セッションからデータセットを構築する。"""
     dirs = list(session_dirs) if session_dirs is not None else list_sessions()
     Xs, ys, strengths, times, sessions = [], [], [], [], []
@@ -54,7 +56,7 @@ def build_dataset(session_dirs: list[Path] | None = None, sr: int = SR, progress
             if progress:
                 progress(f"  読み込み失敗のためスキップ: {exc}")
             continue
-        res = extract_session_samples(sess, sr=sr)
+        res = extract_session_samples(sess, sr=sr, use_denoise=use_denoise)
         if res is None:
             continue
         used.append(Path(d))

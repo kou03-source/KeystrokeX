@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .audio import SAMPLE_RATE, load_audio, resample
+from .audio import SAMPLE_RATE, denoise, load_audio, resample
 from .features import PRE_SAMPLES, SR, WIN_SAMPLES, extract_window, log_mel, onset_strength, pick_onsets
 from .model import load_model
 
@@ -28,6 +28,7 @@ class Predictor:
         self.sr = SR
         self.pre_samples = PRE_SAMPLES
         self.win_samples = WIN_SAMPLES
+        self.denoise = bool(self.metadata.get("denoise", True))
 
     @property
     def keyboard(self) -> str:
@@ -63,6 +64,8 @@ class Predictor:
         if sr != self.sr:
             audio = resample(audio, sr, self.sr)
         audio = np.asarray(audio, dtype=np.float32)
+        if self.denoise:
+            audio = denoise(audio, self.sr)
         total = len(audio)
         onsets: list[tuple[int, float]] = []
         chunk = int(chunk_s * self.sr)
@@ -187,6 +190,8 @@ class LivePredictor:
                     total = self._total
                 if sr != target:
                     buf = resample(buf, sr, target)
+                if self.predictor.denoise:
+                    buf = denoise(buf, target)
                 start44 = int(round(buf_start * ratio))
                 total44 = int(round(total * ratio))
                 novelty, hop = onset_strength(buf, target)

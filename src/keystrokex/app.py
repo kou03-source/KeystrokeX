@@ -390,6 +390,23 @@ class App:
             v = tk.BooleanVar(value=True)
             self.mode_vars[m] = v
             ttk.Checkbutton(mrow, text=label, variable=v).pack(side="left", padx=4)
+        self.train_denoise = tk.BooleanVar(value=True)
+        ttk.Checkbutton(mrow, text="ノイズ除去（ハイパス100Hz＋スペクトルゲート）", variable=self.train_denoise).pack(side="left", padx=(16, 0))
+
+        srow = ttk.Frame(f, padding=(8, 4))
+        srow.pack(fill="x")
+        cols = ("name", "mode", "dur", "keys")
+        self.sess_tree = ttk.Treeview(srow, columns=cols, show="headings", height=4, selectmode="extended")
+        for c, h, w in (("name", "セッション", 170), ("mode", "モード", 130), ("dur", "長さ", 70), ("keys", "対象打鍵", 80)):
+            self.sess_tree.heading(c, text=h)
+            self.sess_tree.column(c, width=w, anchor="center")
+        self.sess_tree.pack(side="left", fill="x", expand=True)
+        self._session_rows: dict[str, Path] = {}
+        btns = ttk.Frame(srow)
+        btns.pack(side="left", padx=(6, 0))
+        ttk.Button(btns, text="選択を削除", command=self.delete_selected_sessions).pack(fill="x")
+        ttk.Button(btns, text="録音を全削除", command=self.delete_all_sessions).pack(fill="x", pady=2)
+        ttk.Button(btns, text="録音とモデルを全削除", command=self.delete_all_data).pack(fill="x")
 
         self.train_result = tk.StringVar(value="")
         tk.Label(f, textvariable=self.train_result, font=_font(11, True), padx=8, pady=2, fg="#1b5e20").pack(anchor="w")
@@ -427,6 +444,11 @@ class App:
 
     def refresh_sessions(self) -> None:
         dirs = list_sessions()
+        # セッション一覧のツリーを更新
+        if hasattr(self, "sess_tree"):
+            for iid in self.sess_tree.get_children():
+                self.sess_tree.delete(iid)
+            self._session_rows = {}
         if not dirs:
             self.train_info.set(f"セッションがまだありません（{SESSIONS_DIR}）。「収集」タブで録音してください。")
             return
@@ -440,7 +462,8 @@ class App:
                 with open(d / "events.json", encoding="utf-8") as fh:
                     p = json.load(fh)
                 meta = p.get("meta", {})
-                total_dur += float(p.get("duration_s", 0))
+                dur = float(p.get("duration_s", 0))
+                total_dur += dur
                 n = sum(1 for e in p.get("events", []) if e.get("key") in TARGET_KEYS)
                 n_events += n
                 mode = meta.get("mode", "random")
@@ -450,6 +473,9 @@ class App:
                 slot = per_mode.setdefault(label, [0, 0])
                 slot[0] += 1
                 slot[1] += n
+                if hasattr(self, "sess_tree"):
+                    iid = self.sess_tree.insert("", "end", values=(d.name, label, f"{dur:.0f}s", n))
+                    self._session_rows[iid] = d
             except Exception:
                 pass
         breakdown = "  ".join(f"{k}: {v[0]}本/{v[1]}打鍵" for k, v in sorted(per_mode.items()))
@@ -481,7 +507,7 @@ class App:
             try:
                 from .train import train_model
 
-                res = train_model(session_dirs=dirs, epochs=epochs, val_fraction=val_frac, keyboard=kb, progress=progress)
+                res = train_model(session_dirs=dirs, epochs=epochs, val_fraction=val_frac, keyboard=kb, denoise=bool(self.train_denoise.get()), progress=progress)
                 self.q.put(("train_done", res))
             except Exception as exc:
                 import traceback
@@ -503,6 +529,94 @@ class App:
         )
         self.status.set("モデルを保存しました")
         self.refresh_models()
+
+    # ---------- 削除 ----------
+    def delete_selected_sessions(self) -> None:
+        sel = list(self.sess_tree.selection())
+        if not sel:
+            messagebox.showinfo(APP_NAME, "削除するセッションを一覧から選んでください。")
+            return
+        names = [self._session_rows[i].name for i in sel if i in self._session_rows]
+        if not names:
+            return
+        if not messagebox.askyesno(APP_NAME, f"{len(names)}件の録音を削除します。よろしいですか？\n" + "\n".join(names[:8]) + ("..." if len(names) > 8 else "")):
+            return
+        import shutil
+
+        for i in sel:
+            d = self._session_rows.get(i)
+            if d is not None:
+                shutil.rmtree(d, ignore_errors=True)
+        self.refresh_sessions()
+        self.status.set(f"{len(names)}件の録音を削除しました")
+
+    def delete_all_sessions(self) -> None:
+        import shutil
+
+        dirs = list_sessions()
+        if not dirs:
+            messagebox.showinfo(APP_NAME, "削除する録音はありません。")
+            return
+        if not messagebox.askyesno(APP_NAME, f"録音（セッション）をすべて削除します（{len(dirs)}件）。よろしいですか？\n※ 元に戻せません"):
+            return
+        for d in dirs:
+            shutil.rmtree(d, ignore_errors=True)
+        self.refresh_sessions()
+        self.status.set("すべての録音を削除しました")
+
+    def delete_selected_model(self) -> None:
+        name = self.pre_model.get()
+        if not name or not (MODELS_DIR / name).exists():
+            messagebox.showinfo(APP_NAME, "削除するモデルを選んでください。")
+            return
+        if not messagebox.askyesno(APP_NAME, f"モデル '{name}' を削除します。よろしいですか？"):
+            return
+        try:
+            (MODELS_DIR / name).unlink()
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, str(exc))
+            return
+        self.refresh_models()
+        self.status.set(f"モデルを削除: {name}")
+
+    def delete_all_models(self) -> None:
+        files = sorted(MODELS_DIR.glob("*.pt"))
+        if not files:
+            messagebox.showinfo(APP_NAME, "削除するモデルはありません。")
+            return
+        if not messagebox.askyesno(APP_NAME, f"すべてのモデル（{len(files)}件）を削除します。よろしいですか？\n※ 元に戻せません"):
+            return
+        for f in files:
+            try:
+                f.unlink()
+            except Exception:
+                pass
+        self.refresh_models()
+        self.status.set("すべてのモデルを削除しました")
+
+    def delete_all_data(self) -> None:
+        import shutil
+
+        dirs = list_sessions()
+        files = sorted(MODELS_DIR.glob("*.pt"))
+        if not dirs and not files:
+            messagebox.showinfo(APP_NAME, "削除する録音・モデルはありません。")
+            return
+        if not messagebox.askyesno(
+            APP_NAME,
+            f"すべての録音（{len(dirs)}件）とすべてのモデル（{len(files)}件）を削除します。よろしいですか？\n※ 元に戻せません",
+        ):
+            return
+        for d in dirs:
+            shutil.rmtree(d, ignore_errors=True)
+        for f in files:
+            try:
+                f.unlink()
+            except Exception:
+                pass
+        self.refresh_sessions()
+        self.refresh_models()
+        self.status.set("すべての録音とモデルを削除しました")
 
     def run_baseline(self) -> None:
         if self.training:
@@ -533,6 +647,8 @@ class App:
         self.pre_model = ttk.Combobox(top, width=38, state="readonly")
         self.pre_model.grid(row=0, column=4, sticky="w", padx=4)
         ttk.Button(top, text="再読込", command=self.refresh_models).grid(row=0, column=5, padx=2)
+        ttk.Button(top, text="モデル削除", command=self.delete_selected_model).grid(row=0, column=6, padx=(8, 0))
+        ttk.Button(top, text="全モデル削除", command=self.delete_all_models).grid(row=0, column=7, padx=2)
 
         row2 = ttk.Frame(f, padding=(8, 0, 8, 4))
         row2.pack(fill="x")
@@ -710,6 +826,14 @@ class App:
   1. 「収集」タブでマイクとキーボード名を選び、「収集開始」→ 画面の文字列をそのまま入力（Enterで次行）
   2. 何セッションか録音したら「学習」タブで「学習開始」
   3. 「推論」タブでマイクを選び「推論開始」→ 打鍵すると推定結果が表示されます
+
+ノイズ除去:
+  学習・推論のどちらでも、音声に「100Hz ハイパス＋スペクトルゲート」の簡易ノイズ除去を適用します
+  （学習タブのチェックで ON/OFF 可能。モデルに設定が記録され、推論時はその設定に従います）。
+
+削除:
+  学習タブ: セッションを選んで削除 / 録音を全削除 / 録音とモデルを全削除
+  推論タブ: 選択中のモデルを削除 / 全モデルを削除
 
 データの保存先:
   {SESSIONS_DIR}

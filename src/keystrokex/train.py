@@ -80,6 +80,7 @@ def train_model(
     keyboard: str | None = None,
     mic: str | None = None,
     model_name: str | None = None,
+    denoise: bool = True,
     progress=None,
     out_dir: Path | None = None,
     docs_dir: Path | None = None,
@@ -100,7 +101,7 @@ def train_model(
         pass
 
     log("データセットを構築中...")
-    ds = build_dataset(session_dirs, progress=log)
+    ds = build_dataset(session_dirs, progress=log, use_denoise=denoise)
     X, y, session = ds["X"], ds["y"], ds["session"]
     classes: list[str] = ds["classes"]
     if len(y) < 20:
@@ -204,6 +205,7 @@ def train_model(
         "mic": mic or "",
         "classes": classes,
         "feature_params": FEATURE_PARAMS,
+        "denoise": bool(denoise),
         "val_acc": best_val,
         "best_epoch": best_epoch,
         "epochs": epochs,
