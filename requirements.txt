@@ -1,0 +1,7 @@
+numpy
+scipy
+sounddevice
+pynput
+matplotlib
+scikit-learn
+torch  # Windows ARM64 は --index-url https://download.pytorch.org/whl/cpu から

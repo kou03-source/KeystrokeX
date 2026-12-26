@@ -1,0 +1,196 @@
+"""マイク録音・デバイス列挙・音声ファイル I/O（.kbd / .wav）。"""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+# 録音のマスター形式（解析用に高めのサンプルレートで保存する）
+SAMPLE_RATE = 44100
+# kbd-audio の .kbd 形式（constants.h の kSampleRate = 16000, mono, float32 raw）
+KBD_SAMPLE_RATE = 16000
+
+
+def _sd():
+    import sounddevice as sd
+
+    return sd
+
+
+def list_input_devices() -> list[dict]:
+    """入力可能なマイク（ホストAPIごと）を一覧で返す。"""
+    sd = _sd()
+    try:
+        default_in = sd.default.device[0]
+    except Exception:
+        default_in = -1
+    hostapis = sd.query_hostapis()
+    out = []
+    for idx, dev in enumerate(sd.query_devices()):
+        if dev.get("max_input_channels", 0) <= 0:
+            continue
+        ha = hostapis[dev["hostapi"]]["name"]
+        out.append(
+            {
+                "index": idx,
+                "name": dev["name"],
+                "hostapi": ha,
+                "channels": int(dev["max_input_channels"]),
+                "default_sr": int(dev["default_samplerate"]),
+                "is_default": idx == default_in,
+            }
+        )
+    return out
+
+
+def device_label(dev: dict) -> str:
+    mark = " [既定]" if dev.get("is_default") else ""
+    return f"{dev['name']} ({dev['hostapi']}){mark}"
+
+
+class Recorder:
+    """マイクから float32 モノラル録音を集める。
+
+    各ブロックの到着時刻を記録し、録音開始時刻 audio_t0（perf_counter 基準）を
+    推定する。キーログの時刻と突き合わせてラベル付けに使う。
+    """
+
+    def __init__(self, device: int | None = None, samplerate: int = SAMPLE_RATE, blocksize: int = 1024):
+        self.device = device
+        self.samplerate = int(samplerate)
+        self.blocksize = int(blocksize)
+        self._stream = None
+        self._blocks: list[np.ndarray] = []
+        self._block_times: list[float] = []
+        self._lock = threading.Lock()
+        self.audio_t0: float | None = None
+        self.error: str | None = None
+        self._level = 0.0
+
+    # --- 状態 ---
+    @property
+    def is_running(self) -> bool:
+        return self._stream is not None
+
+    @property
+    def n_samples(self) -> int:
+        with self._lock:
+            return sum(len(b) for b in self._blocks)
+
+    @property
+    def level(self) -> float:
+        """直近ブロックの RMS（0〜1 目安）。"""
+        return self._level
+
+    # --- 制御 ---
+    def start(self) -> None:
+        if self._stream is not None:
+            return
+        sd = _sd()
+        self._blocks = []
+        self._block_times = []
+        self.audio_t0 = None
+        self.error = None
+        self._level = 0.0
+
+        def callback(indata, frames, time_info, status):  # noqa: ARG001
+            now = time.perf_counter()
+            with self._lock:
+                self._blocks.append(indata[:, 0].copy())
+                self._block_times.append(now)
+                self._level = float(np.sqrt(np.mean(indata[:, 0] ** 2)))
+
+        stream = sd.InputStream(
+            device=self.device,
+            samplerate=self.samplerate,
+            channels=1,
+            dtype="float32",
+            blocksize=self.blocksize,
+            callback=callback,
+        )
+        stream.start()
+        self._stream = stream
+        # 最初のブロックが届くまで待って audio_t0 を推定する
+        deadline = time.perf_counter() + 2.0
+        while time.perf_counter() < deadline:
+            with self._lock:
+                if self._blocks:
+                    first_n = len(self._blocks[0])
+                    self.audio_t0 = self._block_times[0] - first_n / self.samplerate - float(stream.latency)
+                    break
+            time.sleep(0.005)
+
+    def stop(self) -> tuple[np.ndarray, float]:
+        """録音を止め、(音声配列, audio_t0) を返す。"""
+        stream = self._stream
+        self._stream = None
+        if stream is not None:
+            try:
+                stream.stop()
+            except Exception:
+                pass
+            try:
+                stream.close()
+            except Exception:
+                pass
+        with self._lock:
+            blocks = list(self._blocks)
+            t0 = self.audio_t0 if self.audio_t0 is not None else time.perf_counter()
+        audio = np.concatenate(blocks).astype(np.float32) if blocks else np.zeros(0, dtype=np.float32)
+        return audio, float(t0)
+
+
+def resample(audio: np.ndarray, sr_from: int, sr_to: int) -> np.ndarray:
+    if sr_from == sr_to or len(audio) == 0:
+        return audio.astype(np.float32)
+    from math import gcd
+
+    from scipy.signal import resample_poly
+
+    g = gcd(int(sr_from), int(sr_to))
+    return resample_poly(audio.astype(np.float64), sr_to // g, sr_from // g).astype(np.float32)
+
+
+# --- ファイル I/O ---
+
+
+def save_kbd(path: str | Path, audio: np.ndarray, sr: int = SAMPLE_RATE) -> None:
+    """.kbd 形式（16kHz, mono, float32 raw）で保存する。kbd-audio の record-full と同形式。"""
+    a16 = resample(audio, sr, KBD_SAMPLE_RATE)
+    np.asarray(a16, dtype=np.float32).tofile(str(path))
+
+
+def load_kbd(path: str | Path) -> tuple[np.ndarray, int]:
+    return np.fromfile(str(path), dtype=np.float32), KBD_SAMPLE_RATE
+
+
+def save_wav(path: str | Path, audio: np.ndarray, sr: int = SAMPLE_RATE) -> None:
+    from scipy.io import wavfile
+
+    wavfile.write(str(path), int(sr), np.asarray(audio, dtype=np.float32))
+
+
+def load_wav(path: str | Path) -> tuple[np.ndarray, int]:
+    from scipy.io import wavfile
+
+    sr, data = wavfile.read(str(path))
+    if data.dtype == np.int16:
+        data = data.astype(np.float32) / 32768.0
+    elif data.dtype == np.int32:
+        data = data.astype(np.float32) / 2147483648.0
+    else:
+        data = data.astype(np.float32)
+    if data.ndim > 1:
+        data = data.mean(axis=1)
+    return data.astype(np.float32), int(sr)
+
+
+def load_audio(path: str | Path) -> tuple[np.ndarray, int]:
+    """拡張子に応じて .wav / .kbd を読み込む。"""
+    p = Path(path)
+    if p.suffix.lower() == ".kbd":
+        return load_kbd(p)
+    return load_wav(p)

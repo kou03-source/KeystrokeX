@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "keystrokex"
+version = "0.1.0"
+description = "KeystrokeX - 打鍵音からキー入力を学習・推測するGUIツール（kbd-audio ベース）"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "scipy",
+    "sounddevice",
+    "pynput",
+    "matplotlib",
+    "scikit-learn",
+    "torch",
+]
+
+[project.gui-scripts]
+keystrokex = "keystrokex.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
