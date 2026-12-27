@@ -146,7 +146,7 @@ class App:
         self.col_mic.grid(row=0, column=1, sticky="w", padx=4)
         ttk.Button(top, text="更新", command=self.refresh_devices).grid(row=0, column=2, padx=2)
         ttk.Label(top, text="キーボード名:", font=_font(10)).grid(row=0, column=3, sticky="w", padx=(12, 0))
-        self.kb_name = tk.StringVar(value=f"内蔵キーボード ({socket.gethostname()})")
+        self.kb_name = tk.StringVar(value="内蔵キーボード")
         ttk.Entry(top, textvariable=self.kb_name, width=26).grid(row=0, column=4, sticky="w", padx=4)
 
         row2 = ttk.Frame(f, padding=(8, 0, 8, 4))
@@ -214,6 +214,7 @@ class App:
             "words": "打ちやすい英単語を並べた行（普段の文章に近いデータ）",
             "sentences": "短い英文（文章）",
             "digits": "数字とスペースの行（0-9 のデータを集める）",
+            "allkeys": "a-z と 0-9 を 1 キーずつ 5 回連続で打つ行（全キーを満遍なく集める）",
             "key": "選んだキーを繰り返し押す行（backspace は打った後に Backspace で消す）",
             "random": "a-z をランダムに並べた行（キーごとの件数を均等に集める）",
         }
@@ -356,7 +357,6 @@ class App:
             "mic": c["mic"],
             "mode": c.get("mode", "random"),
             "target_key": c.get("target_key"),
-            "hostname": socket.gethostname(),
             "app_version": __version__,
             "lines": c["lines"],
             "typed": c["typed"],

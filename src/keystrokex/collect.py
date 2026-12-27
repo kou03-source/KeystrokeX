@@ -18,7 +18,7 @@ SESSIONS_DIR = DATA_DIR / "sessions"
 MODELS_DIR = PROJECT_ROOT / "models"
 
 
-MODES = [("words", "単語"), ("sentences", "文章"), ("digits", "数字"), ("key", "特定キー"), ("random", "ランダム文字")]
+MODES = [("words", "単語"), ("sentences", "文章"), ("digits", "数字"), ("allkeys", "全キー"), ("key", "特定キー"), ("random", "ランダム文字")]
 MODE_LABELS = dict(MODES)
 
 # 打ちやすい短い英単語（小文字のみ）
@@ -151,6 +151,33 @@ def generate_digits_lines(n_lines: int = 8, seed: int | None = None) -> list[str
     return lines
 
 
+def generate_allkeys_lines(n_lines: int = 8, reps: int = 5, seed: int | None = None) -> list[str]:
+    """全キー（a-z, 0-9）を 1 キーずつ reps 回連続で打つ行（各キーを満遍なく集める）。
+
+    例: `qqqqq zzzzz mmmmm ...`（グループ間のスペースと行末の Enter も同時に集まる）
+    """
+    rng = random.Random(seed)
+    keys = list("abcdefghijklmnopqrstuvwxyz0123456789")
+    lines: list[str] = []
+    cur = ""
+    while len(lines) < n_lines:
+        rng.shuffle(keys)
+        for k in keys:
+            g = k * max(1, int(reps))
+            if not cur:
+                cur = g
+            elif len(cur) + 1 + len(g) <= 34:
+                cur += " " + g
+            else:
+                lines.append(cur)
+                cur = g
+                if len(lines) >= n_lines:
+                    break
+    if cur and len(lines) < n_lines:
+        lines.append(cur)
+    return lines[:n_lines]
+
+
 def generate_key_lines(n_lines: int = 8, key: str = "a", seed: int | None = None) -> list[str]:
     """特定のキーを繰り返し押す行（繰り返し + 前後との組み合わせ）。"""
     rng = random.Random(seed)
@@ -202,6 +229,8 @@ def generate_lines(n_lines: int = 8, seed: int | None = None, mode: str = "rando
         return generate_sentence_lines(n_lines, seed)
     if mode == "digits":
         return generate_digits_lines(n_lines, seed)
+    if mode == "allkeys":
+        return generate_allkeys_lines(n_lines, seed=seed)
     if mode == "key":
         return generate_key_lines(n_lines, key or "a", seed)
     return generate_random_lines(n_lines, seed)

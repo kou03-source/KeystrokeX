@@ -90,6 +90,15 @@ class TestCollect(unittest.TestCase):
         lines = generate_lines(5, mode="key", key="backspace", seed=1)
         self.assertTrue(all(len(ln) <= 20 for ln in lines))
 
+    def test_generate_allkeys_covers_all_keys(self):
+        lines = generate_lines(10, mode="allkeys", seed=1)
+        text = " ".join(lines)
+        for k in "abcdefghijklmnopqrstuvwxyz0123456789":
+            self.assertGreaterEqual(text.count(k), 5, f"key {k}")
+        # 各グループは同じ文字の繰り返し（1キーずつ連打する形式）
+        for tok in text.split(" "):
+            self.assertEqual(len(set(tok)), 1, f"token={tok!r}")
+
     def test_session_roundtrip_and_dataset_filters(self):
         rng = np.random.default_rng(0)
         audio, times = _clicks(rng, n=4, dur_s=3.0)

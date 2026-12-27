@@ -36,6 +36,14 @@ def api(method: str, url: str, data: bytes | None = None, headers: dict | None =
         return resp.status, json.loads(body or b"{}")
 
 
+def _session_count(v) -> str:
+    if isinstance(v, (list, tuple)):
+        return str(len(v))
+    if isinstance(v, int):
+        return str(v)
+    return str(v).split()[0] if str(v).strip() else "0"
+
+
 def ascii_asset_name(model_path: Path, keyboard: str) -> str:
     host = ""
     m = re.search(r"\(([^)]+)\)", keyboard)
@@ -66,7 +74,7 @@ def main() -> int:
     notes = (
         f"## 学習済みモデル: {keyboard}\n\n"
         f"- 対象キー: {', '.join(classes)}（{len(classes)} クラス）\n"
-        f"- 学習データ: {len(md.get('train_sessions', []))} セッション（train）+ {len(md.get('val_sessions', []))} セッション（val）\n"
+        f"- 学習データ: {_session_count(md.get('train_sessions', []))} セッション（train）+ {_session_count(md.get('val_sessions', []))} セッション（val）\n"
         f"- ノイズ除去: {'有効' if md.get('denoise', True) else '無効'}\n"
         f"- 検証精度 (val, 別セッション): **{val_acc * 100:.1f}%**（train {md.get('n_train')} / val {md.get('n_val')} 打鍵）\n"
         f"- 作成日: {md.get('created_at', '')}\n\n"
