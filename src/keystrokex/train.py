@@ -110,12 +110,17 @@ def train_model(
     train_mask, val_mask = split_by_session(session, val_fraction=val_fraction, seed=seed)
     if train_mask.sum() == 0 or val_mask.sum() == 0:
         raise RuntimeError("train/val 分割に失敗しました。")
+    n_sessions = len(set(session.tolist()))
+    if n_sessions < 2:
+        log("⚠ セッションが1つだけのため、val は同じセッションからランダム分割しています。精度は過楽観になります（別セッションでの評価を推奨）。")
     Xtr = torch.from_numpy(X[train_mask])[:, None, :, :]
     ytr = torch.from_numpy(y[train_mask])
     Xva = torch.from_numpy(X[val_mask])[:, None, :, :]
     yva = torch.from_numpy(y[val_mask])
     n_train, n_val = len(ytr), len(yva)
     log(f"サンプル数: train={n_train}, val={n_val}（クラス数 {len(classes)}）")
+    if ds.get("dropped"):
+        log(f"音が弱すぎる等で除外したイベント: {ds['dropped']}件")
     log(f"train セッション: {sorted(set(session[train_mask].tolist()))}")
     log(f"val   セッション: {sorted(set(session[val_mask].tolist()))}")
     log(f"クラス別件数(train): {class_counts(y[train_mask], classes)}")
@@ -211,6 +216,7 @@ def train_model(
         "epochs": epochs,
         "n_train": n_train,
         "n_val": n_val,
+        "val_is_same_session": bool(n_sessions < 2),
         "train_sessions": sorted(set(session[train_mask].tolist())),
         "val_sessions": sorted(set(session[val_mask].tolist())),
         "confusion_matrix": cm.tolist(),

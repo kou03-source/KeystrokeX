@@ -101,20 +101,27 @@ class App:
         try:
             while True:
                 kind, payload = self.q.get_nowait()
-                if kind == "collect_tick":
-                    self._collect_tick_ui(payload)
-                elif kind == "collect_done":
-                    self._collect_done_ui(payload)
-                elif kind == "train_log":
-                    self._train_log_ui(payload)
-                elif kind == "train_done":
-                    self._train_done_ui(payload)
-                elif kind == "predict_event":
-                    self._predict_event_ui(payload)
-                elif kind == "info":
-                    self.status.set(str(payload))
-                elif kind == "error":
-                    messagebox.showerror(APP_NAME, str(payload))
+                try:
+                    if kind == "collect_tick":
+                        self._collect_tick_ui(payload)
+                    elif kind == "collect_done":
+                        self._collect_done_ui(payload)
+                    elif kind == "train_log":
+                        self._train_log_ui(payload)
+                    elif kind == "train_done":
+                        self._train_done_ui(payload)
+                    elif kind == "predict_event":
+                        self._predict_event_ui(payload)
+                    elif kind == "file_done":
+                        self._file_done_ui(payload)
+                    elif kind == "file_error":
+                        self._file_error_ui(payload)
+                    elif kind == "info":
+                        self.status.set(str(payload))
+                    elif kind == "error":
+                        messagebox.showerror(APP_NAME, str(payload))
+                except Exception as exc:  # 1件の失敗でUIループを止めない
+                    self.status.set(f"UI更新エラー: {exc}")
         except queue.Empty:
             pass
         self.root.after(50, self._poll)
@@ -166,7 +173,7 @@ class App:
         self.col_mode.bind("<<ComboboxSelected>>", lambda _e: self._update_mode_widgets())
         self.col_key_lbl = ttk.Label(row_mode, text="対象キー:", font=_font(10))
         self.col_key_lbl.pack(side="left", padx=(14, 2))
-        self.col_key = ttk.Combobox(row_mode, width=10, state="readonly", values=[chr(c) for c in range(ord("a"), ord("z") + 1)] + ["space", "enter", "backspace"])
+        self.col_key = ttk.Combobox(row_mode, width=10, state="readonly", values=[chr(c) for c in range(ord("a"), ord("z") + 1)] + [str(d) for d in range(10)] + ["space", "enter", "backspace"])
         self.col_key.current(0)
         self.col_key.pack(side="left", padx=4)
         self.col_mode_hint = tk.StringVar(value="")
@@ -206,6 +213,7 @@ class App:
         hints = {
             "words": "打ちやすい英単語を並べた行（普段の文章に近いデータ）",
             "sentences": "短い英文（文章）",
+            "digits": "数字とスペースの行（0-9 のデータを集める）",
             "key": "選んだキーを繰り返し押す行（backspace は打った後に Backspace で消す）",
             "random": "a-z をランダムに並べた行（キーごとの件数を均等に集める）",
         }
@@ -223,12 +231,12 @@ class App:
         mode = self._collect_mode()
         key = self.col_key.get() if mode == "key" else None
         lines = generate_lines(n_lines, mode=mode, key=key)
-        if mode == "enter" or (mode == "key" and key == "enter"):
-            n_lines = len(lines)
         recorder = Recorder(device=dev)
         keylog = KeyLogger()
         try:
             recorder.start()
+            if recorder.audio_t0 is None:
+                raise RuntimeError("マイクから音声が届きませんでした（デバイスを確認してください）")
             keylog.start()
         except Exception as exc:
             try:
@@ -292,11 +300,16 @@ class App:
             c["typed"].append(typed)
             c["ok"].append(ok)
             if c.get("mode") == "key" and c.get("target_key") == "backspace":
-                self.col_feedback.set("OK" if ok else "Backspace で消してから Enter してください")
+                feedback = "OK" if ok else "Backspace で消してから Enter してください"
             else:
-                self.col_feedback.set("OK" if ok else f"不一致（記録は継続）: 期待={target!r} 入力={typed!r}")
+                feedback = "OK" if ok else f"不一致（記録は継続）: 期待={target!r} 入力={typed!r}"
             c["idx"] += 1
-        self._show_collect_line()
+            self._show_collect_line()
+            # _show_collect_line が練習用のヒントを上書きするので、結果はその後に出す
+            if c["idx"] < len(c["lines"]):
+                self.col_feedback.set(feedback)
+        else:
+            self._show_collect_line()
         if c["idx"] >= len(c["lines"]):
             self.root.after(200, self.stop_collect)
         return "break"
@@ -353,9 +366,13 @@ class App:
         }
         if len(audio) < 4410 or not events:
             self._col_log("録音が短すぎるか打鍵がないため、保存しませんでした。")
+            try:
+                c["session_dir"].rmdir()  # 空のセッションフォルダを残さない
+            except OSError:
+                pass
             return
         try:
-            d = save_session(c["session_dir"], audio, SAMPLE_RATE, t0, events, meta)
+            d = save_session(c["session_dir"], audio, SAMPLE_RATE, t0, events, meta, anchors=getattr(c["recorder"], "anchors", None))
             self._col_log(f"保存しました: {d}（{len(audio) / SAMPLE_RATE:.1f}秒, イベント {len(events)}件）")
             self.status.set(f"セッションを保存: {d.name}")
         except Exception as exc:
@@ -496,8 +513,16 @@ class App:
         self.training = True
         self.train_btn.configure(state="disabled")
         self.train_result.set("")
-        epochs = int(self.train_epochs.get() or 80)
-        val_frac = float(self.train_val_frac.get() or 0.2)
+        try:
+            epochs = int(self.train_epochs.get() or 80)
+        except Exception:
+            epochs = 80
+        try:
+            val_frac = float(self.train_val_frac.get() or 0.2)
+        except Exception:
+            val_frac = 0.2
+        epochs = max(1, min(1000, epochs))
+        val_frac = max(0.05, min(0.5, val_frac))
         kb = self.kb_name.get().strip()
 
         def progress(msg: str) -> None:
@@ -663,6 +688,8 @@ class App:
         ttk.Scale(row2, from_=0.2, to=0.95, variable=self.pre_thresh, length=130, command=lambda _v: self.pre_thresh_lbl.set(f"{self.pre_thresh.get():.2f}")).pack(side="left")
         self.pre_thresh_lbl = tk.StringVar(value="0.50")
         ttk.Label(row2, textvariable=self.pre_thresh_lbl, font=_font(10)).pack(side="left", padx=4)
+        self.pre_hide_unknown = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row2, text="? はテキストに出さない", variable=self.pre_hide_unknown).pack(side="left", padx=6)
         self.pre_level = ttk.Progressbar(row2, length=120, maximum=1.0)
         self.pre_level.pack(side="right")
         ttk.Label(row2, text="音量", font=_font(9)).pack(side="right", padx=4)
@@ -703,6 +730,11 @@ class App:
             content = self.pre_text.get("1.0", "end-1c")
             if content:
                 self.pre_text.delete("end-2c", "end-1c")
+        elif ev["char"] == "?":
+            # 確信度がしきい値未満の打鍵（表には残すが、テキストには既定で出さない）
+            if not self.pre_hide_unknown.get():
+                self.pre_text.insert("end", "?")
+                self.pre_text.see("end")
         elif ch not in ("·",):
             self.pre_text.insert("end", ch)
             self.pre_text.see("end")
@@ -788,25 +820,47 @@ class App:
         )
         if not path:
             return
+        if getattr(self, "_file_busy", False):
+            messagebox.showinfo(APP_NAME, "前のファイルを推測中です。完了までお待ちください。")
+            return
         name = self.pre_model.get()
         if not name or not (MODELS_DIR / name).exists():
             messagebox.showwarning(APP_NAME, "モデルがありません。「学習」タブで学習してください。")
             return
         try:
-            self.pre_state.set(f"ファイルを推測中... {Path(path).name}")
-            self.root.update_idletasks()
             pred = Predictor(MODELS_DIR / name, threshold=float(self.pre_thresh.get()))
-            text, events = pred.predict_file(path)
         except Exception as exc:
-            messagebox.showerror(APP_NAME, f"推測に失敗: {exc}")
-            self.pre_state.set("停止中")
+            messagebox.showerror(APP_NAME, f"モデルを読み込めません: {exc}")
             return
+        self._file_busy = True
+        self.pre_state.set(f"ファイルを推測中... {Path(path).name}")
+        self.status.set(f"ファイルを推測中... {Path(path).name}")
+
+        def worker() -> None:
+            try:
+                text, events = pred.predict_file(path)
+                self.q.put(("file_done", (path, text, events)))
+            except Exception as exc:  # UI スレッドを止めない
+                self.q.put(("file_error", (path, str(exc))))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _file_done_ui(self, payload) -> None:
+        path, text, events = payload
+        self._file_busy = False
         self.clear_predict()
-        self.pre_text.insert("end", text)
+        # テキストは _predict_event_ui がイベント列から組み立てる（二重表示を避ける）
         for ev in events:
             self._predict_event_ui(ev)
         self.pre_state.set(f"ファイル推測完了: {Path(path).name}（{len(events)}打鍵）")
         self.status.set(f"ファイル推測完了: {Path(path).name}（{len(events)}打鍵）")
+
+    def _file_error_ui(self, payload) -> None:
+        path, msg = payload
+        self._file_busy = False
+        self.pre_state.set("停止中")
+        self.status.set("ファイル推測に失敗")
+        messagebox.showerror(APP_NAME, f"推測に失敗: {Path(path).name}\n{msg}")
 
     # ---------- 情報タブ ----------
     def _build_info_tab(self) -> None:
@@ -819,13 +873,15 @@ class App:
         tool_lines = "\n".join(f"  - {k}: {v}" for k, v in tools.items()) or "  （未ビルド: scripts/build_kbd_audio.sh を実行）"
         body = f"""{APP_NAME} {__version__}
 
-目的: マイクで拾った打鍵音から、押されたキー（a-z, スペース, Enter, Backspace）を学習して推測します。
+目的: マイクで拾った打鍵音から、押されたキー（a-z, 0-9, スペース, Enter, Backspace）を学習して推測します。
       kbd-audio (https://github.com/ggerganov/kbd-audio) の録音形式 (.kbd) とツールを利用しています。
 
 操作手順:
   1. 「収集」タブでマイクとキーボード名を選び、「収集開始」→ 画面の文字列をそのまま入力（Enterで次行）
   2. 何セッションか録音したら「学習」タブで「学習開始」
   3. 「推論」タブでマイクを選び「推論開始」→ 打鍵すると推定結果が表示されます
+   ・「?」は「打鍵は検出したが、確信度がしきい値未満」の意味。既定ではテキストに出さず、表にだけ残します
+   ・無入力時のノイズは音量ゲート（局所中央値+9dB かつ -55dBFS 以上）で弾くので、無音で ? は出ません
 
 ノイズ除去:
   学習・推論のどちらでも、音声に「100Hz ハイパス＋スペクトルゲート」の簡易ノイズ除去を適用します

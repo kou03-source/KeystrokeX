@@ -1,7 +1,7 @@
 # KeystrokeX 開発プラン
 
 ## 目的
-このPCの打鍵音から学習し、キー入力（a-z, space, Enter）を推測する GUI プログラムを作り、GitHub に公開する。
+このPCの打鍵音から学習し、キー入力（a-z, 0-9, space, Enter, Backspace）を推測する GUI プログラムを作り、GitHub に公開する。
 kbd-audio (https://github.com/ggerganov/kbd-audio) の録音形式・ツール・アルゴリズムを活用する。
 
 ## 環境（実測）
@@ -27,7 +27,8 @@ kbd-audio (https://github.com/ggerganov/kbd-audio) の録音形式・ツール�
 - [ ] M2 実データ収集（内蔵マイク・内蔵キーボード）
 - [ ] M3 学習・評価（ベースラインとの比較）
 - [ ] M4 リアルタイム推論の精度確認
-- [ ] M5 README 整備・GitHub 公開・モデルを Releases へ
+- [x] M5 README 整備・GitHub 公開・モデルを Releases へ
+- [x] M6 数字キー追加・総合監査と修正（docs/audit_report.md）
 
 ## リスク
 - 内蔵マイクの位置・感度により打鍵音が小さい → 収録後に SNR を確認、必要なら感度設定や外部マイク

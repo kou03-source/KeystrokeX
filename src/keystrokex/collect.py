@@ -18,7 +18,7 @@ SESSIONS_DIR = DATA_DIR / "sessions"
 MODELS_DIR = PROJECT_ROOT / "models"
 
 
-MODES = [("words", "単語"), ("sentences", "文章"), ("key", "特定キー"), ("random", "ランダム文字")]
+MODES = [("words", "単語"), ("sentences", "文章"), ("digits", "数字"), ("key", "特定キー"), ("random", "ランダム文字")]
 MODE_LABELS = dict(MODES)
 
 # 打ちやすい短い英単語（小文字のみ）
@@ -135,10 +135,27 @@ def generate_sentence_lines(n_lines: int = 8, seed: int | None = None) -> list[s
     return lines
 
 
+def generate_digits_lines(n_lines: int = 8, seed: int | None = None) -> list[str]:
+    """数字とスペースの行（例: 482 9137 06 7351 ...）。"""
+    rng = random.Random(seed)
+    lines = []
+    for _ in range(n_lines):
+        target_len = rng.randint(26, 38)
+        groups: list[str] = []
+        length = 0
+        while length < target_len:
+            gl = rng.choice([1, 2, 3, 3, 4, 5])
+            groups.append("".join(rng.choice("0123456789") for _ in range(gl)))
+            length += gl + 1
+        lines.append(" ".join(groups))
+    return lines
+
+
 def generate_key_lines(n_lines: int = 8, key: str = "a", seed: int | None = None) -> list[str]:
     """特定のキーを繰り返し押す行（繰り返し + 前後との組み合わせ）。"""
     rng = random.Random(seed)
     letters = "abcdefghijklmnopqrstuvwxyz"
+    alnum = letters + "0123456789"
     if key == "space":
         # 1文字ずつスペースで区切って打つ行
         lines = []
@@ -163,9 +180,9 @@ def generate_key_lines(n_lines: int = 8, key: str = "a", seed: int | None = None
                 length += len(w) + 1
             lines.append(" ".join(ws))
         return lines
-    if key not in letters:
+    if key not in alnum:
         key = "a"
-    others_all = [c for c in letters if c != key]
+    others_all = [c for c in alnum if c != key]
     lines = []
     for _ in range(n_lines):
         parts = [key * 4, key * 4]
@@ -183,6 +200,8 @@ def generate_lines(n_lines: int = 8, seed: int | None = None, mode: str = "rando
         return generate_words_lines(n_lines, seed)
     if mode == "sentences":
         return generate_sentence_lines(n_lines, seed)
+    if mode == "digits":
+        return generate_digits_lines(n_lines, seed)
     if mode == "key":
         return generate_key_lines(n_lines, key or "a", seed)
     return generate_random_lines(n_lines, seed)
@@ -207,6 +226,7 @@ def save_session(
     audio_t0: float,
     events: list[dict],
     meta: dict,
+    anchors: list | None = None,
 ) -> Path:
     """音声（WAV + kbd-audio 形式の .kbd）とラベル JSON を保存する。"""
     session_dir = Path(session_dir)
@@ -225,6 +245,7 @@ def save_session(
                 "raw": e.get("raw"),
                 "press": None if p is None else round(float(p - audio_t0), 6),
                 "release": None if r is None else round(float(r - audio_t0), 6),
+                "repeat": bool(e.get("repeat", False)),
             }
         )
     payload = {
@@ -235,6 +256,7 @@ def save_session(
         "duration_s": round(len(audio) / sr, 3),
         "audio_t0": 0.0,
         "time_base": "relative_to_audio_start",
+        "clock_anchors": anchors or [],
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "meta": meta,
         "events": ev_out,
@@ -274,6 +296,7 @@ def load_session(session_dir: Path) -> dict:
         "sr": int(meta.get("sample_rate", sr)),
         "audio_t0": float(meta.get("audio_t0", 0.0)),
         "events": meta.get("events", []),
+        "anchors": meta.get("clock_anchors") or None,
         "meta": meta.get("meta", {}),
         "payload": meta,
     }

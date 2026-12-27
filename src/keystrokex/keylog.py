@@ -5,7 +5,11 @@ from __future__ import annotations
 import threading
 import time
 
-TARGET_KEYS = [chr(c) for c in range(ord("a"), ord("z") + 1)] + ["space", "enter", "backspace"]
+TARGET_KEYS = (
+    [chr(c) for c in range(ord("a"), ord("z") + 1)]
+    + [str(d) for d in range(10)]
+    + ["space", "enter", "backspace"]
+)
 OTHER = "other"
 CLASSES = TARGET_KEYS + [OTHER]
 
@@ -24,7 +28,7 @@ def normalize_key(key) -> tuple[str, str]:
         if ch == "\x08":
             return "backspace", "backspace"
         low = ch.lower()
-        if len(low) == 1 and "a" <= low <= "z":
+        if len(low) == 1 and ("a" <= low <= "z" or "0" <= low <= "9"):
             return low, ch
         return OTHER, repr(ch)
     name = getattr(key, "name", None) or str(key)
@@ -57,7 +61,9 @@ class KeyLogger:
             t = time.perf_counter()
             label, raw = normalize_key(key)
             with self._lock:
-                ev = {"key": label, "raw": raw, "press": t, "release": None}
+                # 同じキーが離される前に再押下されたらキーリピート（長押し）とみなす
+                repeat = raw in self._open
+                ev = {"key": label, "raw": raw, "press": t, "release": None, "repeat": repeat}
                 self.events.append(ev)
                 self._open[raw] = ev
 

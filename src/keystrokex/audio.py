@@ -69,6 +69,10 @@ class Recorder:
         self.audio_t0: float | None = None
         self.error: str | None = None
         self._level = 0.0
+        self._latency = 0.0
+        # 録音中の音声サンプル位置と時刻の対応表 [[t_rel秒, sample], ...]
+        # （コールバック取りこぼしでサンプルが飛んでもアライメントを合わせるため）
+        self.anchors: list[list[float]] = []
 
     # --- 状態 ---
     @property
@@ -95,6 +99,7 @@ class Recorder:
         self.audio_t0 = None
         self.error = None
         self._level = 0.0
+        self.anchors = []
 
         def callback(indata, frames, time_info, status):  # noqa: ARG001
             now = time.perf_counter()
@@ -113,6 +118,10 @@ class Recorder:
         )
         stream.start()
         self._stream = stream
+        try:
+            self._latency = float(stream.latency)
+        except Exception:
+            self._latency = 0.0
         # 最初のブロックが届くまで待って audio_t0 を推定する
         deadline = time.perf_counter() + 2.0
         while time.perf_counter() < deadline:
@@ -138,8 +147,18 @@ class Recorder:
                 pass
         with self._lock:
             blocks = list(self._blocks)
+            times = list(self._block_times)
             t0 = self.audio_t0 if self.audio_t0 is not None else time.perf_counter()
         audio = np.concatenate(blocks).astype(np.float32) if blocks else np.zeros(0, dtype=np.float32)
+        # ブロックごとの到着時刻から、サンプル位置↔時刻の対応表を作る
+        anchors: list[list[float]] = []
+        pos = 0
+        for i, (b, t_arrive) in enumerate(zip(blocks, times)):
+            if i % 8 == 0 or i == len(blocks) - 1:
+                t_start = t_arrive - len(b) / self.samplerate - self._latency - float(t0)
+                anchors.append([round(float(t_start), 6), int(pos)])
+            pos += len(b)
+        self.anchors = anchors
         return audio, float(t0)
 
 
@@ -222,6 +241,26 @@ def denoise(audio: np.ndarray, sr: int = SAMPLE_RATE, highpass_hz: float = 100.0
     n = len(x)
     y = y[:n] if len(y) >= n else np.pad(y, (0, n - len(y)))
     return y.astype(np.float32)
+
+
+def denoise_chunked(audio: np.ndarray, sr: int = SAMPLE_RATE, block_s: float = 30.0, margin_s: float = 0.5) -> np.ndarray:
+    """長い音声を block_s 秒ごとに分割して denoise する（メモリ使用量を抑える）。"""
+    x = np.asarray(audio, dtype=np.float32)
+    n = len(x)
+    block = int(block_s * sr)
+    margin = int(margin_s * sr)
+    if n <= block + 2 * margin:
+        return denoise(x, sr)
+    out = np.empty(n, dtype=np.float32)
+    pos = 0
+    while pos < n:
+        end = min(n, pos + block)
+        a0 = max(0, pos - margin)
+        a1 = min(n, end + margin)
+        seg = denoise(x[a0:a1], sr)
+        out[pos:end] = seg[pos - a0 : pos - a0 + (end - pos)]
+        pos = end
+    return out
 
 
 AUDIO_EXTS = [".wav", ".kbd", ".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".aiff", ".aif", ".wma"]

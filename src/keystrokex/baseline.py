@@ -19,9 +19,9 @@ KEYTAP_PRE_S = 0.010
 
 def _extract_session(sess: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     audio = resample(sess["audio"], sess["sr"], KBD_SR)
-    events = [e for e in sess["events"] if e.get("press") is not None and e.get("key") in CLASSES]
+    events = [e for e in sess["events"] if e.get("press") is not None and e.get("key") in CLASSES and not e.get("repeat")]
     novelty, hop = onset_strength(audio, KBD_SR)
-    aligned = align_events(novelty, hop, events, sess.get("audio_t0", 0.0), sr=KBD_SR)
+    aligned = align_events(novelty, hop, events, sess.get("audio_t0", 0.0), sr=KBD_SR, anchors=sess.get("anchors"))
     win = int(KEYTAP_WIN_S * KBD_SR)
     pre = int(KEYTAP_PRE_S * KBD_SR)
     X, y = [], []

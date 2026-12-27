@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .audio import SAMPLE_RATE, denoise, load_audio, resample
-from .features import PRE_SAMPLES, SR, WIN_SAMPLES, extract_window, log_mel, onset_strength, pick_onsets
+from .audio import SAMPLE_RATE, denoise, denoise_chunked, load_audio, resample
+from .features import PRE_SAMPLES, SR, WIN_SAMPLES, extract_window, frame_energy_db, log_mel, onset_strength, pick_onsets
 from .model import load_model
 
 
@@ -56,7 +56,7 @@ class Predictor:
             "strength": float(strength),
         }
 
-    def predict_audio(self, audio: np.ndarray, sr: int = SAMPLE_RATE, k_mad: float = 4.0, min_dist_ms: float = 40.0, floor_ratio: float = 0.08, chunk_s: float = 30.0) -> list[dict]:
+    def predict_audio(self, audio: np.ndarray, sr: int = SAMPLE_RATE, k_mad: float = 4.0, min_dist_ms: float = 40.0, floor_ratio: float = 0.08, chunk_s: float = 30.0, gate_db: float = 9.0, abs_floor_db: float = -55.0) -> list[dict]:
         """録音全体からオンセットを検出し、各打鍵を分類してイベント列を返す。
 
         長いファイルでもメモリを沢山使わないよう、chunk_s 秒ごとに分割して処理する。
@@ -65,13 +65,14 @@ class Predictor:
             audio = resample(audio, sr, self.sr)
         audio = np.asarray(audio, dtype=np.float32)
         if self.denoise:
-            audio = denoise(audio, self.sr)
+            audio = denoise_chunked(audio, self.sr)
         total = len(audio)
         onsets: list[tuple[int, float]] = []
         chunk = int(chunk_s * self.sr)
         if total <= chunk + self.sr:
             novelty, hop = onset_strength(audio, self.sr)
-            peaks = pick_onsets(novelty, hop, self.sr, min_dist_ms=min_dist_ms, k_mad=k_mad, abs_floor_ratio=floor_ratio)
+            energy = frame_energy_db(audio, self.sr)
+            peaks = pick_onsets(novelty, hop, self.sr, min_dist_ms=min_dist_ms, k_mad=k_mad, abs_floor_ratio=floor_ratio, energy_db=energy, gate_db=gate_db, abs_floor_db=abs_floor_db)
             onsets = [(int(p * hop), float(novelty[p])) for p in peaks]
         else:
             margin = self.sr  # 境界の影響を避けるため前後に1秒の余白
@@ -82,7 +83,8 @@ class Predictor:
                 seg_end = min(total, end + margin)
                 seg = audio[seg_start:seg_end]
                 novelty, hop = onset_strength(seg, self.sr)
-                peaks = pick_onsets(novelty, hop, self.sr, min_dist_ms=min_dist_ms, k_mad=k_mad, abs_floor_ratio=floor_ratio)
+                energy = frame_energy_db(seg, self.sr)
+                peaks = pick_onsets(novelty, hop, self.sr, min_dist_ms=min_dist_ms, k_mad=k_mad, abs_floor_ratio=floor_ratio, energy_db=energy, gate_db=gate_db, abs_floor_db=abs_floor_db)
                 for p in peaks:
                     s_abs = seg_start + int(p * hop)
                     if pos <= s_abs < end:
@@ -119,9 +121,12 @@ class LivePredictor:
         self._processed = 0
         self._level = 0.0
         self.error: str | None = None
+        self._thread_gen = 0
         self.k_mad = 4.0
         self.min_dist_ms = 40.0
         self.floor_ratio = 0.08
+        self.gate_db = 9.0
+        self.abs_floor_db = -55.0
 
     @property
     def is_running(self) -> bool:
@@ -154,13 +159,14 @@ class LivePredictor:
         self._buf_start = 0
         self._total = 0
         self._processed = 0
+        self._thread_gen += 1
         self.error = None
         self._stream = sd.InputStream(
             device=self.device, samplerate=self.samplerate, channels=1, dtype="float32", blocksize=1024, callback=self._callback
         )
         self._stream.start()
         self._running = True
-        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread = threading.Thread(target=self._loop, args=(self._thread_gen,), daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
@@ -173,13 +179,17 @@ class LivePredictor:
                 stream.close()
             except Exception:
                 pass
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
 
-    def _loop(self) -> None:
+    def _loop(self, gen: int = 0) -> None:
         sr = self.samplerate
         target = SR
         ratio = target / sr
         after = self.predictor.win_samples - self.predictor.pre_samples  # 未来の音声がこれだけ必要
-        while self._running:
+        while self._running and gen == self._thread_gen:
             time.sleep(0.04)
             try:
                 with self._lock:
@@ -195,7 +205,18 @@ class LivePredictor:
                 start44 = int(round(buf_start * ratio))
                 total44 = int(round(total * ratio))
                 novelty, hop = onset_strength(buf, target)
-                peaks = pick_onsets(novelty, hop, target, min_dist_ms=self.min_dist_ms, k_mad=self.k_mad, abs_floor_ratio=self.floor_ratio)
+                energy = frame_energy_db(buf, target)
+                peaks = pick_onsets(
+                    novelty,
+                    hop,
+                    target,
+                    min_dist_ms=self.min_dist_ms,
+                    k_mad=self.k_mad,
+                    abs_floor_ratio=self.floor_ratio,
+                    energy_db=energy,
+                    gate_db=self.gate_db,
+                    abs_floor_db=self.abs_floor_db,
+                )
                 for p in peaks:
                     onset_abs = start44 + int(p) * hop
                     if onset_abs <= self._processed:
@@ -204,6 +225,8 @@ class LivePredictor:
                         continue  # 未来の音声を待つ
                     onset_local = onset_abs - start44
                     if onset_local - self.predictor.pre_samples < 0:
+                        # バッファ先頭付近のピークは切り出せないので諦める（再評価を防ぐ）
+                        self._processed = max(self._processed, onset_abs)
                         continue
                     w = extract_window(buf, onset_local, self.predictor.pre_samples, self.predictor.win_samples)
                     lm = log_mel(w, target)

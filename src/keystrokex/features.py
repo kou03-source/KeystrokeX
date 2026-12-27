@@ -16,6 +16,9 @@ WIN_SAMPLES = N_FFT + (N_FRAMES - 1) * HOP  # 4000サンプル（約90.7ms）
 PRE_SAMPLES = 706  # オンセットの16ms前から切り出す
 FMIN = 150.0
 FMAX = 11000.0
+# オンセット強調関数のフレーム設定（onset_strength と frame_energy_db で共通）
+ONSET_HOP_MS = 2.0
+ONSET_WIN_MS = 10.0
 
 FEATURE_PARAMS = {
     "sr": SR,
@@ -91,7 +94,7 @@ def extract_window(audio: np.ndarray, onset_sample: int, pre: int = PRE_SAMPLES,
     return out
 
 
-def onset_strength(audio: np.ndarray, sr: int = SR, hop_ms: float = 2.0, win_ms: float = 10.0) -> tuple[np.ndarray, int]:
+def onset_strength(audio: np.ndarray, sr: int = SR, hop_ms: float = ONSET_HOP_MS, win_ms: float = ONSET_WIN_MS) -> tuple[np.ndarray, int]:
     """スペクトルフラックスによるオンセット強調関数を返す。
 
     戻り値: (novelty[frames], hop_samples)。frame k はサンプル k*hop 付近の変化量。
@@ -116,6 +119,23 @@ def onset_strength(audio: np.ndarray, sr: int = SR, hop_ms: float = 2.0, win_ms:
     return flux, hop
 
 
+def frame_energy_db(audio: np.ndarray, sr: int = SR, hop_ms: float = ONSET_HOP_MS, win_ms: float = ONSET_WIN_MS) -> np.ndarray:
+    """onset_strength と同じフレーム分割で、フレームごとの音量（RMS, dBFS）を返す。
+
+    無入力時のノイズを打鍵と誤認しないためのゲートに使う。
+    """
+    x = np.asarray(audio, dtype=np.float32)
+    hop = max(1, int(round(sr * hop_ms / 1000.0)))
+    win = max(64, int(round(sr * win_ms / 1000.0)))
+    if len(x) < win:
+        return np.zeros(0, dtype=np.float32)
+    n_frames = 1 + (len(x) - win) // hop
+    idx = np.arange(n_frames)[:, None] * hop + np.arange(win)[None, :]
+    frames = x[idx].astype(np.float64)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    return (20.0 * np.log10(rms + 1e-9)).astype(np.float32)
+
+
 def pick_onsets(
     novelty: np.ndarray,
     hop: int,
@@ -123,8 +143,15 @@ def pick_onsets(
     min_dist_ms: float = 40.0,
     k_mad: float = 4.0,
     abs_floor_ratio: float = 0.08,
+    energy_db: np.ndarray | None = None,
+    gate_db: float = 9.0,
+    abs_floor_db: float = -55.0,
 ) -> np.ndarray:
-    """novelty からオンセットのフレーム番号を返す（適応しきい値＋ピーク検出）。"""
+    """novelty からオンセットのフレーム番号を返す（適応しきい値＋ピーク検出＋音量ゲート）。
+
+    energy_db を渡すと、そのフレームの音量が「局所中央値 + gate_db」かつ abs_floor_db を
+    超えている場所だけをオンセットとみなす（無入力時のノイズによる誤検出を防ぐ）。
+    """
     if len(novelty) == 0:
         return np.zeros(0, dtype=int)
     from scipy.ndimage import median_filter, uniform_filter1d
@@ -134,11 +161,20 @@ def pick_onsets(
     local_dev = uniform_filter1d(np.abs(novelty - local_med), size=251, mode="nearest")
     thr = local_med + k_mad * local_dev
     thr = np.maximum(thr, novelty.max() * abs_floor_ratio)
+    energy_ok = None
+    if energy_db is not None and len(energy_db) == n:
+        local_med_db = median_filter(energy_db, size=251, mode="nearest")
+        ok = (energy_db > local_med_db + gate_db) & (energy_db > abs_floor_db)
+        # ピークの近傍（±2フレーム）にゲートを満たすフレームがあれば通す
+        energy_ok = uniform_filter1d(ok.astype(np.float32), size=5, mode="nearest") > 0
     min_dist = max(1, int(round(min_dist_ms / 1000.0 * sr / hop)))
     peaks = []
     i = 1
     while i < n - 1:
         if novelty[i] > thr[i] and novelty[i] >= novelty[i - 1] and novelty[i] > novelty[i + 1]:
+            if energy_ok is not None and not energy_ok[i]:
+                i += 1
+                continue
             lo = max(0, i - min_dist // 2)
             hi = min(n, i + min_dist // 2 + 1)
             if novelty[i] >= novelty[lo:hi].max():
@@ -157,10 +193,11 @@ def align_events(
     sr: int = SR,
     max_offset_ms: float = 150.0,
     refine_ms: float = 16.0,
+    anchors: list | None = None,
 ) -> list[dict]:
     """キーイベント時刻と音声のオンセットを対応付ける。
 
-    1. イベント時刻をサンプル位置に換算
+    1. イベント時刻をサンプル位置に換算（anchors があればサンプル↔時刻の対応表から補間）
     2. 全体の時間ずれ δ を novelty の和が最大になるよう探索
     3. 各イベントごとに δ の周辺 ±refine_ms で novelty のピークに合わせる
 
@@ -170,7 +207,14 @@ def align_events(
     out = []
     if n_frames == 0:
         return out
-    ev_frames = np.array([((e["press"] - audio_t0) * sr) / hop for e in events], dtype=np.float64)
+    rel = np.array([e["press"] - audio_t0 for e in events], dtype=np.float64)
+    if anchors is not None and len(anchors) >= 2:
+        at = np.array([a[0] for a in anchors], dtype=np.float64)
+        asamp = np.array([a[1] for a in anchors], dtype=np.float64)
+        order = np.argsort(at)
+        ev_frames = np.interp(rel, at[order], asamp[order]) / hop
+    else:
+        ev_frames = (rel * sr) / hop
     max_off_frames = max(1, int(round(max_offset_ms / 1000.0 * sr / hop)))
     best_off, best_score = 0, -1.0
     for off in range(-max_off_frames, max_off_frames + 1, 2):

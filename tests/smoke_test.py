@@ -26,9 +26,10 @@ def synth_key(rng: np.random.Generator, key: str) -> np.ndarray:
     n = int(0.06 * SR)
     t = np.arange(n) / SR
     noise = rng.standard_normal(n)
-    f0 = 400 + 300 * TARGET_KEYS.index(key)
-    hi = min(f0 * 1.15, SR / 2 * 0.98)
-    sos = butter(4, [f0 * 0.85, hi], btype="band", fs=SR, output="sos")
+    # キーごとに重ならないよう、対数等間隔にした共振周波数（300Hz〜9000Hz）
+    idx = TARGET_KEYS.index(key)
+    f0 = 300.0 * (30.0 ** (idx / max(1, len(TARGET_KEYS) - 1)))
+    sos = butter(4, [f0 * 0.93, min(f0 * 1.07, SR / 2 * 0.98)], btype="band", fs=SR, output="sos")
     sig = sosfilt(sos, noise) * np.exp(-t / 0.012)
     sig += 0.3 * noise * np.exp(-t / 0.005)
     return (sig / (np.abs(sig).max() + 1e-9) * 0.3).astype(np.float32)
@@ -54,7 +55,7 @@ def main() -> int:
     print("temp:", tmp)
     dirs = []
     for s in range(4):
-        seq = [TARGET_KEYS[i] for i in rng.integers(0, len(TARGET_KEYS), 60)]
+        seq = [TARGET_KEYS[i] for i in rng.integers(0, len(TARGET_KEYS), 160)]
         d = tmp / f"synth{s}"
         make_session(d, seq, rng)
         dirs.append(d)
@@ -62,7 +63,7 @@ def main() -> int:
     ds = build_dataset(dirs)
     print("dataset:", ds["X"].shape, "classes:", len(ds["classes"]), "sessions:", len(set(ds["session"].tolist())))
 
-    res = train_model(session_dirs=dirs, epochs=12, out_dir=tmp / "models", docs_dir=tmp / "docs", keyboard="synth")
+    res = train_model(session_dirs=dirs, epochs=25, out_dir=tmp / "models", docs_dir=tmp / "docs", keyboard="synth")
     print("val_acc:", res["val_acc"])
 
     pred = Predictor(res["model_path"], threshold=0.0)
@@ -71,9 +72,9 @@ def main() -> int:
 
     base = evaluate_template_baseline(session_dirs=dirs)
     print("baseline:", base)
-    assert ds["X"].shape[0] > 200
+    assert ds["X"].shape[0] > 500
     assert res["val_acc"] > 0.5, "合成データで val_acc が低すぎる"
-    assert len(events) > 30
+    assert len(events) > 80
     print("SMOKE TEST OK")
     return 0
 
