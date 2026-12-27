@@ -1,19 +1,98 @@
 # KeystrokeX
 
-マイクで拾った**打鍵音**から、押されたキー（`a`–`z`、`0`–`9`、スペース、Enter、Backspace）を学習して推測する GUI ツールです。
-[ggerganov/kbd-audio](https://github.com/ggerganov/kbd-audio) の録音形式（`.kbd`）とツールを利用しています。
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2011%20ARM64-lightgrey.svg)](#requirements)
+[![Built on kbd-audio](https://img.shields.io/badge/built%20on-kbd--audio-orange.svg)](https://github.com/ggerganov/kbd-audio)
 
-> **注意（倫理・法）**: 自分が所有する PC・キーボードでの実験用です。他人の端末での録音・解析は法律違反になり得ます。
-> また、収集した録音には入力内容（パスワード等）が含まれ得るため、`data/` と `models/` は Git 管理外にしています。
+**English** | [日本語](README.ja.md)
 
-## 仕組み
+KeystrokeX is a GUI tool that **learns the sound of your own keystrokes and infers which keys you pressed**
+(`a`–`z`, `0`–`9`, `space`, `Enter`, `Backspace`).
+It uses the recording format (`.kbd`) and tooling from [ggerganov/kbd-audio](https://github.com/ggerganov/kbd-audio).
 
-1. **収集**: 画面に表示されたランダムな英小文字列をタイプしてもらい、マイク音声（44.1kHz mono）とキー押下時刻（グローバルキーフック）を同時に記録。
-2. **前処理**: ノイズ除去（100Hz ハイパス＋スペクトルゲート）→ スペクトルフラックスでオンセットを検出し、キーイベント時刻とアライメント。各打鍵の周辺（約90ms）を対数メルスペクトログラム（40メル × 32フレーム）に変換。
-3. **学習**: 小型 CNN（KeyNet）で 40 クラス（a–z, 0–9, space, enter, backspace, other）を分類。セッション単位で train/val を分割。
-4. **推論**: マイクを常時監視し、オンセットごとにキーを推定してテキスト化。
+> **Ethics & legal notice** — Use this only on hardware you own. Recording or analysing someone else's
+> device can be illegal. Recordings may contain sensitive input, so `data/` and `models/` are git-ignored
+> and never published.
 
-## セットアップ（Windows ARM64 / Python 3.13 で検証）
+---
+
+## Features
+
+- **GUI workflow** — Collect → Train → Predict in one tkinter window (Japanese UI).
+- **Flexible data collection** — words, sentences, digits, *all-keys drill* (each key pressed 5× in a row),
+  single-key drills, or random letters. Sessions are tagged by mode and can be filtered at training time.
+- **Noise reduction** — 100 Hz high-pass + spectral gate, applied to both training and inference
+  (toggle in the Train tab; the setting is stored in the model).
+- **Real-time inference** — onset detection with an energy gate, then per-keystroke classification.
+  Ambient noise does not trigger false `?` output.
+- **File inference** — analyse recordings in `.wav`, `.mp3`, `.flac`, `.ogg`, `.opus`, `.aiff`, `.m4a`, `.aac`, `.wma`
+  or `.kbd` (long files are processed in 30 s chunks).
+- **kbd-audio interop** — every session also saves `audio.kbd` (16 kHz mono float32 raw), the same format as
+  `record-full`, so `keytap` / `keytap3` / `view-gui` can open it directly.
+- **Baseline comparison** — includes a keytap-style average-waveform template matcher for comparison.
+- **Housekeeping** — delete individual sessions/models, all recordings, or all models from the GUI.
+
+---
+
+## Hardware used for the pretrained model
+
+| | |
+|---|---|
+| **PC** | Microsoft Surface Laptop for Business 13in 1st Ed (Snapdragon X Plus 8-core) |
+| **OS** | Windows 11 ARM64 |
+| **Keyboard** | Built-in keyboard (Japanese layout) |
+| **Microphone** | Built-in microphone array (Qualcomm Aqstic) |
+| **Recording format** | 44.1 kHz mono float32 |
+
+---
+
+## How it works
+
+```
+Collect        Type the shown text -> microphone audio + global keyboard-hook timestamps
+Preprocess     Noise reduction -> spectral-flux onset detection -> align key events to onsets
+Features       40 log-mel bins x 32 frames (~90 ms around each onset), normalised per window
+Model          KeyNet: small CNN (3 conv blocks) -> 40 classes (a-z, 0-9, space, enter, backspace, other)
+Train          Session-level train/val split, augmentation (time shift, noise, masks), label smoothing
+Predict        Real-time onset detection + classification, or offline file inference
+```
+
+---
+
+## Results (pretrained model)
+
+Trained on **15 sessions** recorded on the hardware above (1,334 train / 419 validation keystrokes, ~14 min):
+
+| Metric | Value |
+|---|---|
+| Validation accuracy (held-out sessions) | **83.3 %** |
+| kbd-audio keytap-style template baseline | 3.3 % |
+
+![confusion matrix](docs/confusion_matrix_KeystrokeX_内蔵キーボード.png)
+
+More: [docs/report](docs/report_KeystrokeX_内蔵キーボード.json) · [training curve](docs/training_curve_KeystrokeX_内蔵キーボード.png)
+
+---
+
+## Pretrained model
+
+Download from **Releases**:
+
+- [`KeystrokeX_Surface-Laptop-for-Business-13in-built-in-keyboard-Japanese-layout.pt`](https://github.com/kou03-source/KeystrokeX/releases/tag/model-builtin-keyboard-v1)
+
+Put it in `models/` and select it in the Predict tab. This model matches only the keyboard and microphone
+position it was trained on.
+
+---
+
+## Requirements
+
+- Windows 11 ARM64, Python 3.11+ (tested with 3.13 arm64)
+- `numpy`, `scipy`, `sounddevice`, `soundfile`, `pynput`, `matplotlib`, `scikit-learn`, `torch`
+- Optional: MSYS2 (CLANGARM64) to build kbd-audio
+
+## Installation
 
 ```powershell
 python -m venv .venv
@@ -22,86 +101,98 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install -e .
 ```
 
-### kbd-audio のビルド（任意）
+Launch with `KeystrokeX.bat` (or the desktop shortcut), or:
 
-`third_party/kbd-audio` はサブモジュールです。
+```powershell
+.\.venv\Scripts\python -m keystrokex
+```
+
+### Building kbd-audio (optional)
 
 ```bash
 git submodule update --init --recursive
-# MSYS2 (clangarm64) を入れてから:
-#   winget install MSYS2.MSYS2
-#   C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-clang-aarch64-toolchain mingw-w64-clang-aarch64-SDL2 mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-fftw make"
+# winget install MSYS2.MSYS2
+# C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-clang-aarch64-toolchain mingw-w64-clang-aarch64-SDL2 mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-fftw make"
 C:\msys64\usr\bin\bash.exe -lc "bash scripts/build_kbd_audio.sh"
 ```
 
-ビルド後は `third_party/kbd-audio/build/` に `record-full.exe`, `keytap.exe`, `keytap3.exe` などが入ります。
-KeystrokeX のセッションは `audio.kbd`（16kHz mono float32 raw = kbd-audio の record-full と同形式）を保存するので、
-`keytap3.exe audio.kbd ..\data` や `view-gui.exe audio.kbd` でそのまま開けます。
+Binaries land in `third_party/kbd-audio/build/` (`record-full.exe`, `keytap.exe`, `keytap3.exe`, ...).
 
-## 使い方
+---
 
-`KeystrokeX.bat` をダブルクリック（または `.venv\Scripts\python -m keystrokex`）。
+## Usage
 
-1. **収集タブ**: マイク・キーボード名・**収集モード**を選んで「収集開始」→ 表示された文字列をそのまま入力して Enter。
-   - **単語**: 打ちやすい英単語を並べた行（日常の文章に近いデータ）
-   - **文章**: 短い英文
-   - **数字**: 数字とスペースの行（例: `482 9137 06 7351`）
-   - **特定キー**: 選んだキー（a–z / 0–9 / space / enter / backspace）を繰り返す行。特定キーのデータを重点的に集めたいときに。
-     backspace は「表示された行を打つ → Backspace で全部消す → Enter」の練習になる。
-   - **ランダム文字**: a–z のランダム列（キーごとの件数を均等に集めたいときに）
-   - 1行 = 約35文字。10行で 350 打鍵ほど。**キーごとに数十〜100サンプル**を目安に、複数セッション録音する。
-   - セッションにはモードが記録され、**学習タブでモードごとに使う/使わないを選択できる**。
-2. **学習タブ**: 使うモードにチェック → 「学習開始」。val 精度と混同行列が `docs/` に保存される。
-3. **推論タブ**: モデルとマイクを選んで「推論開始」→ 打鍵すると推定テキストが表示される。
-   - 「モデル削除」「全モデル削除」でモデルを削除できる。
-4. **削除**: 学習タブのセッション一覧で「選択を削除」「録音を全削除」「録音とモデルを全削除」。
-5. **ノイズ除去**: 学習タブのチェックで ON/OFF（既定 ON）。設定はモデルに記録され、推論時はその設定に従う。
-   「ファイルから推測...」で録音ファイルの一括推測も可能。
-   **対応形式: `.wav` / `.mp3` / `.flac` / `.ogg` / `.opus` / `.aiff` / `.m4a` / `.aac` / `.wma` / `.kbd`**
-   （wav/mp3/flac/ogg 等は soundfile で読み込み、読めない形式は ffmpeg があれば使用。長いファイルも 30 秒ずつ分割処理）
+### 1. Collect (収集)
 
-## 構成
+Pick the microphone and keyboard name, choose a **collection mode**, then press Start and type the shown text:
+
+| Mode | Content |
+|---|---|
+| 単語 (words) | Everyday English words |
+| 文章 (sentences) | Short English sentences |
+| 数字 (digits) | Digit groups |
+| 全キー (all keys) | Each of a-z / 0-9 pressed 5× in a row |
+| 特定キー (single key) | One chosen key repeated (`backspace`: type then erase) |
+| ランダム文字 (random) | Random a-z letters |
+
+Each session stores `audio.wav`, `audio.kbd`, and `events.json` under `data/sessions/<timestamp>/`.
+Aim for 50–100 samples per key across several sessions; keep one or two sessions as validation.
+
+### 2. Train (学習)
+
+Choose which modes to include, toggle noise reduction, set epochs, and press Start.
+The model is saved to `models/`, and a report plus confusion matrix go to `docs/`.
+
+### 3. Predict (推論)
+
+Select a model and microphone and press Start — or use **Predict from file...** for audio files.
+`?` means “an onset was detected but confidence was below the threshold”; by default it is not inserted
+into the text (checkbox in the Predict tab).
+
+---
+
+## Why does `?` appear?
+
+`?` marks a detected onset whose top-class confidence is below the threshold. Ambient noise, mouse clicks,
+voices or desk vibrations can all look like an acoustic change, so the onset detector uses an **energy gate**
+(local noise floor + 9 dB and above −55 dBFS) and `?` is hidden from the output text by default.
+
+---
+
+## Repository layout
 
 ```
 src/keystrokex/
-  audio.py     マイク録音・デバイス列挙・.kbd/.wav I/O
-  keylog.py    グローバルキーフックでラベル取得
-  collect.py   セッション保存・読み込み・文字列生成
-  features.py  対数メル・オンセット検出・アライメント
-  dataset.py   セッション→学習サンプル
-  model.py     KeyNet (CNN)
-  train.py     学習・評価・図の保存
-  baseline.py  kbd-audio keytap 方式（平均波形相関）のベースライン
-  predict.py   ファイル一括 / リアルタイム推論
-  kbd_audio.py kbd-audio ツールの呼び出し
-  app.py       tkinter GUI
-tests/smoke_test.py  合成打鍵音による一連の流れの検証
+  audio.py      microphone capture, device listing, .kbd/.wav I/O, denoise
+  keylog.py     global keyboard hook for ground-truth labels
+  collect.py    session save/load, text generators
+  features.py   log-mel, onset detection, alignment
+  dataset.py    sessions -> training samples
+  model.py      KeyNet (CNN)
+  train.py      training, evaluation, figures
+  baseline.py   kbd-audio keytap-style template matcher
+  predict.py    offline and real-time inference
+  kbd_audio.py  wrapper for the kbd-audio binaries
+  app.py        tkinter GUI
+scripts/        kbd-audio build script, release publisher
+third_party/    kbd-audio (git submodule)
+tests/          unit tests and synthetic smoke test
+docs/           plan, audit report, evaluation results
 ```
 
-## 推論で「?」が出るのはなぜ？
-
-`?` は「打鍵らしい音は検出したが、どのキーか確信度がしきい値未満だった」印です。
-無入力時の雑音やマウスクリック・声・机の振動も「音の変化」なので、以前はそれらでも `?` が出ていました。
-現在は次の対策が入っています：
-
-- **音量ゲート**: 局所ノイズフロア + 9dB 以上、かつ -55dBFS 以上の音量がある変化だけを打鍵候補にする（無音・環境音では反応しない）
-- **? は既定でテキストに出さない**（推論タブの「? はテキストに出さない」チェック。外すと `?` を表示）
-- 確信度のしきい値は推論タブのスライダーで調整可能（高いほど厳しくなる）
-
-## 学習済みモデル
-
-GitHub Releases に、学習に使ったキーボード名付きで置いています（`models/` は Git 管理外）。
-
-- **[Releases: model-builtin-keyboard-v1](https://github.com/kou03-source/KeystrokeX/releases/tag/model-builtin-keyboard-v1)**
-  — 内蔵キーボードモデル `KeystrokeX_builtin-keyboard.pt`（40 クラス、val_acc 59.7%）
-
-自分のモデルを Releases に上げるには:
+## Testing
 
 ```bash
-export GITHUB_TOKEN=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill | grep '^password=' | cut -d= -f2-)
-.venv/Scripts/python scripts/publish_release.py --tag model-builtin-keyboard-v1
+.venv/Scripts/python -m pytest tests/test_units.py -q
+.venv/Scripts/python tests/smoke_test.py
 ```
 
-## ライセンス
+## Privacy
 
-MIT License（`third_party/kbd-audio` も MIT License、`third_party/kbd-audio/LICENSE` を参照）。
+- No network communication at runtime.
+- `data/` (recordings) and `models/` are git-ignored; nothing is uploaded.
+- Session metadata no longer records the hostname.
+
+## License
+
+MIT — see [LICENSE](LICENSE). `third_party/kbd-audio` is also MIT.

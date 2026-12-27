@@ -45,13 +45,8 @@ def _session_count(v) -> str:
 
 
 def ascii_asset_name(model_path: Path, keyboard: str) -> str:
-    host = ""
-    m = re.search(r"\(([^)]+)\)", keyboard)
-    if m:
-        host = m.group(1)
-    base = "KeystrokeX_builtin-keyboard" + (f"_{host}" if host else "")
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", base)
-    return safe + model_path.suffix
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", keyboard).strip("-")
+    return f"KeystrokeX_{slug}{model_path.suffix}" if slug else f"KeystrokeX_model{model_path.suffix}"
 
 
 def main() -> int:
@@ -72,19 +67,34 @@ def main() -> int:
     print("model:", model.name, "-> asset:", asset_name)
 
     notes = (
-        f"## 学習済みモデル: {keyboard}\n\n"
-        f"- 対象キー: {', '.join(classes)}（{len(classes)} クラス）\n"
-        f"- 学習データ: {_session_count(md.get('train_sessions', []))} セッション（train）+ {_session_count(md.get('val_sessions', []))} セッション（val）\n"
-        f"- ノイズ除去: {'有効' if md.get('denoise', True) else '無効'}\n"
-        f"- 検証精度 (val, 別セッション): **{val_acc * 100:.1f}%**（train {md.get('n_train')} / val {md.get('n_val')} 打鍵）\n"
-        f"- 作成日: {md.get('created_at', '')}\n\n"
+        f"## Pretrained model — {keyboard}\n\n"
+        f"A KeyNet model trained on keystroke sounds recorded on this machine's built-in keyboard with its built-in microphone.\n\n"
+        f"- **Keys**: {', '.join(classes)} ({len(classes)} classes)\n"
+        f"- **Training data**: {_session_count(md.get('train_sessions', []))} train sessions + {_session_count(md.get('val_sessions', []))} validation sessions "
+        f"({md.get('n_train')} train / {md.get('n_val')} val keystrokes)\n"
+        f"- **Noise reduction**: {'on' if md.get('denoise', True) else 'off'} (100 Hz high-pass + spectral gate)\n"
+        f"- **Validation accuracy** (held-out sessions): **{val_acc * 100:.1f}%**\n"
+        f"- **Created**: {md.get('created_at', '')}\n\n"
+        "### Usage\n"
+        f"1. Download `{asset_name}` below\n"
+        "2. Put it in the `models/` folder of KeystrokeX\n"
+        "3. In the Predict tab, pick the model and click Start (or use *Predict from file...*)\n\n"
+        "> This model only matches the keyboard and microphone position it was trained on. Accuracy on other keyboards/mics will be poor.\n\n"
+        "---\n\n"
+        f"## 学習済みモデル — {keyboard}\n\n"
+        "この PC の内蔵キーボードと内蔵マイクで収録した打鍵音で学習した KeyNet モデルです。\n\n"
+        f"- **対象キー**: {', '.join(classes)}（{len(classes)} クラス）\n"
+        f"- **学習データ**: train {_session_count(md.get('train_sessions', []))} セッション + val {_session_count(md.get('val_sessions', []))} セッション（{md.get('n_train')} / {md.get('n_val')} 打鍵）\n"
+        f"- **ノイズ除去**: {'有効' if md.get('denoise', True) else '無効'}（100Hz ハイパス + スペクトルゲート）\n"
+        f"- **検証精度**（別セッション）: **{val_acc * 100:.1f}%**\n"
+        f"- **作成日**: {md.get('created_at', '')}\n\n"
         "### 使い方\n"
-        f"1. このページの `{asset_name}` をダウンロード\n"
+        f"1. 下の `{asset_name}` をダウンロード\n"
         "2. KeystrokeX の `models/` フォルダに入れる\n"
         "3. 「推論」タブでモデルを選んで「推論開始」（または「ファイルから推測...」）\n\n"
-        "※ このモデルは「この PC の内蔵キーボード＋内蔵マイク」で学習したものです。別のキーボード・マイク位置では精度が出ません。\n"
+        "※ このモデルは学習したキーボード・マイク位置専用です。別のキーボードでは精度が出ません。\n"
     )
-    payload = {"tag_name": args.tag, "name": f"KeystrokeX 学習済みモデル — {keyboard}", "body": notes, "draft": False, "prerelease": False}
+    payload = {"tag_name": args.tag, "name": f"KeystrokeX pretrained model — {keyboard}", "body": notes, "draft": False, "prerelease": False}
     try:
         _st, rel = api("POST", f"{API}/repos/{REPO}/releases", json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json"})
     except urllib.error.HTTPError as e:
