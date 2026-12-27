@@ -92,6 +92,16 @@ tests/smoke_test.py  合成打鍵音による一連の流れの検証
 
 GitHub Releases に、学習に使ったキーボード名付きで置いています（`models/` は Git 管理外）。
 
+- **[Releases: model-builtin-keyboard-v1](https://github.com/kou03-source/KeystrokeX/releases/tag/model-builtin-keyboard-v1)**
+  — 内蔵キーボード (Kota-PC) モデル `KeystrokeX_builtin-keyboard_Kota-PC.pt`（40 クラス、val_acc 59.7%）
+
+自分のモデルを Releases に上げるには:
+
+```bash
+export GITHUB_TOKEN=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill | grep '^password=' | cut -d= -f2-)
+.venv/Scripts/python scripts/publish_release.py --tag model-builtin-keyboard-v1
+```
+
 ## ライセンス
 
 MIT License（`third_party/kbd-audio` も MIT License、`third_party/kbd-audio/LICENSE` を参照）。
